@@ -2,17 +2,17 @@ import asyncio
 
 import pytest
 
-from agents_core import AgentRuntime, RunResult
-from agents_core.agent import Agent, handoff
-from agents_core.audit import AuditLogger
-from agents_core.budget import BudgetExceeded, TokenBudget
-from agents_core.hitl import ApprovalDecision
-from agents_core.models import CallableModel
-from agents_core.protocol import ModelResponse, ModelUsage, ScriptedModel, ToolCall
-from agents_core.runner import Runner
-from agents_core.session import InMemorySession
-from agents_core.tools import function_tool
-from agents_core.tracing.core import Tracer
+from agentic import AgentRuntime, RunResult
+from agentic.agent import Agent, handoff
+from agentic.audit import AuditLogger
+from agentic.budget import BudgetExceeded, TokenBudget
+from agentic.hitl import ApprovalDecision
+from agentic.models import CallableModel
+from agentic.protocol import ModelResponse, ModelUsage, ScriptedModel, ToolCall
+from agentic.runner import Runner
+from agentic.session import InMemorySession
+from agentic.tools import function_tool
+from agentic.tracing.core import Tracer
 
 
 def run(coro):
@@ -128,7 +128,7 @@ def test_model_failure_closes_error_span():
 
 
 def test_evaluation_runner():
-    from agents_core.evaluation import EvaluationCase, EvaluationRunner
+    from agentic.evaluation import EvaluationCase, EvaluationRunner
 
     agent = Agent("eval", model=ScriptedModel([ModelResponse(text="yes")]))
     report = run(EvaluationRunner().run(agent, [EvaluationCase("c1", "q", "yes")]))
@@ -136,7 +136,7 @@ def test_evaluation_runner():
 
 
 def test_windows_style_sandbox_contract(tmp_path):
-    from agents_core.sandbox.sandboxes.windows_local import WindowsLocalSandboxSession
+    from agentic.sandbox.sandboxes.windows_local import WindowsLocalSandboxSession
 
     async def check():
         sandbox = WindowsLocalSandboxSession(workspace_root=str(tmp_path))
@@ -151,8 +151,8 @@ def test_windows_style_sandbox_contract(tmp_path):
 
 
 def test_mcp_registry_and_a2a_transport():
-    from agents_core.a2a import A2AAgent
-    from agents_core.mcp import MCPRegistry, MCPTool
+    from agentic.a2a import A2AAgent
+    from agentic.mcp import MCPRegistry, MCPTool
 
     registry = MCPRegistry().register(
         MCPTool("echo", "echo", {"type": "object"}, lambda a: a["value"])
@@ -170,7 +170,7 @@ def test_mcp_registry_and_a2a_transport():
 
 
 def test_object_oriented_runtime_facade():
-    from agents_core.runtime import AgentRuntime, RuntimeConfig
+    from agentic.runtime import AgentRuntime, RuntimeConfig
 
     agent = Agent("runtime", model=ScriptedModel([ModelResponse(text="ok")]))
     runtime = AgentRuntime.in_memory(agent, config=RuntimeConfig(run_id="oo"))
@@ -189,7 +189,7 @@ def test_object_oriented_runtime_closes_resources_once():
             self.closed += 1
 
     async def check():
-        from agents_core.runtime import AgentRuntime
+        from agentic.runtime import AgentRuntime
 
         model = ResourceModel()
         runtime = AgentRuntime.in_memory(Agent("close", model=model))
@@ -254,8 +254,8 @@ def test_plugin_pipeline():
 
 
 def test_governance_plugin():
-    from agents_core import GovernancePlugin, HITLController
-    from agents_core.governance import AuditLogger as Logger
+    from agentic import GovernancePlugin, HITLController
+    from agentic.governance import AuditLogger as Logger
 
     assert Logger is AuditLogger
     log = Logger()
@@ -288,8 +288,8 @@ def test_governance_plugin():
 
 
 def test_memory_plugin_history():
-    from agents_core.memory import ContextCompressor, InMemoryLongTermMemory, MemoryPlugin, Session
-    from agents_core.protocol import Message
+    from agentic.memory import ContextCompressor, InMemoryLongTermMemory, MemoryPlugin, Session
+    from agentic.protocol import Message
 
     session = InMemorySession()
     assert isinstance(session, Session)
@@ -326,8 +326,8 @@ def test_memory_plugin_history():
 
 
 def test_policy_checks_follow_handoff_and_prevent_session_writes():
-    from agents_core import GuardrailFunctionOutput, PolicyPlugin
-    from agents_core.guardrails import (
+    from agentic import GuardrailFunctionOutput, PolicyPlugin
+    from agentic.guardrails import (
         InputGuardrailTripwireTriggered,
         OutputGuardrailTripwireTriggered,
     )
@@ -355,9 +355,9 @@ def test_policy_checks_follow_handoff_and_prevent_session_writes():
 
 
 def test_retry_plugin_counts_attempts_and_respects_run_override():
-    from agents_core import PolicyPlugin
-    from agents_core.retry import RetryPolicy
-    from agents_core.state import RunState
+    from agentic import PolicyPlugin
+    from agentic.retry import RetryPolicy
+    from agentic.state import RunState
 
     calls = []
 
@@ -383,7 +383,7 @@ def test_retry_plugin_counts_attempts_and_respects_run_override():
 
 
 def test_invalid_policies_fail_before_execution():
-    from agents_core import PolicyPlugin, RetryPolicy
+    from agentic import PolicyPlugin, RetryPolicy
 
     with pytest.raises(ValueError, match="max_retries"):
         RetryPolicy(-1)
@@ -392,7 +392,7 @@ def test_invalid_policies_fail_before_execution():
 
 
 def test_tool_batch_resumes_twice_without_replaying_or_skipping_calls():
-    from agents_core import ToolPlugin
+    from agentic import ToolPlugin
 
     seen = []
 
@@ -441,7 +441,7 @@ def test_tool_batch_resumes_twice_without_replaying_or_skipping_calls():
 def test_resumed_tool_checks_permissions_before_executor_override():
     from types import SimpleNamespace
 
-    from agents_core import ToolPlugin
+    from agentic import ToolPlugin
 
     @function_tool(needs_approval=True, permissions={"write"})
     def save():
@@ -466,8 +466,8 @@ def test_resumed_tool_checks_permissions_before_executor_override():
 
 
 def test_model_plugin_registry_handoff_and_explicit_overrides():
-    from agents_core import ModelPlugin, ModelRouter
-    from agents_core.models.registry import ModelRegistry
+    from agentic import ModelPlugin, ModelRouter
+    from agentic.models.registry import ModelRegistry
 
     registry = ModelRegistry()
     registry.register("entry", ScriptedModel([ModelResponse(handoff="b")]))
@@ -484,7 +484,7 @@ def test_model_plugin_registry_handoff_and_explicit_overrides():
 
 
 def test_async_model_provider_and_handoff_limit_across_approval():
-    from agents_core import ModelPlugin, RuntimeConfig
+    from agentic import ModelPlugin, RuntimeConfig
 
     @function_tool(needs_approval=True)
     def confirm():
@@ -518,7 +518,7 @@ def test_async_model_provider_and_handoff_limit_across_approval():
 
 
 def test_model_resolution_error_recorded_without_turn_or_fallback():
-    from agents_core import ModelPlugin, ModelRegistry, RunState
+    from agentic import ModelPlugin, ModelRegistry, RunState
 
     audit = AuditLogger()
     agent = Agent("a", model=ScriptedModel([]), metadata={"model_route": "missing"})
@@ -533,8 +533,8 @@ def test_model_resolution_error_recorded_without_turn_or_fallback():
 
 
 def test_sqlite_session_plugin_round_trip_and_isolation(tmp_path):
-    from agents_core import SessionPlugin, SQLiteSession
-    from agents_core.memory.session_settings import SessionSettings
+    from agentic import SessionPlugin, SQLiteSession
+    from agentic.memory.session_settings import SessionSettings
 
     @function_tool
     def echo(value: str):
@@ -575,7 +575,7 @@ def test_sqlite_session_plugin_round_trip_and_isolation(tmp_path):
 def test_session_plugin_error_cleanup_and_override():
     from contextlib import asynccontextmanager
 
-    from agents_core import SessionPlugin
+    from agentic import SessionPlugin
 
     events = []
 
@@ -599,9 +599,9 @@ def test_session_plugin_error_cleanup_and_override():
 
 
 def test_tracing_plugin_overrides_and_legacy_imports():
-    from agents_core import TracingPlugin
-    from agents_core.tracing import TracingConfig
-    from agents_core.tracing.config import TracingConfig as LegacyConfig
+    from agentic import TracingPlugin
+    from agentic.tracing import TracingConfig
+    from agentic.tracing.config import TracingConfig as LegacyConfig
 
     assert LegacyConfig is TracingConfig
     plugin = TracingPlugin()
@@ -619,7 +619,7 @@ def test_tracing_plugin_overrides_and_legacy_imports():
 
 
 def test_trace_processors_isolate_failures_and_end_once(caplog):
-    from agents_core import TracingPlugin
+    from agentic import TracingPlugin
 
     events = []
 
@@ -650,7 +650,7 @@ def test_trace_processors_isolate_failures_and_end_once(caplog):
 
 
 def test_cancelled_turn_closes_trace_and_propagates_cancellation():
-    from agents_core import TracingPlugin
+    from agentic import TracingPlugin
 
     async def scenario():
         started = asyncio.Event()
@@ -673,7 +673,7 @@ def test_cancelled_turn_closes_trace_and_propagates_cancellation():
 
 
 def test_evaluation_plugin_waits_for_approval_and_keeps_cases_local():
-    from agents_core import EvaluationCase, EvaluationPlugin
+    from agentic import EvaluationCase, EvaluationPlugin
 
     @function_tool(needs_approval=True)
     def confirm():
@@ -697,9 +697,9 @@ def test_evaluation_plugin_waits_for_approval_and_keeps_cases_local():
 
 
 def test_evaluation_batch_uses_runtime_and_preserves_partial_scores():
-    from agents_core import ModelPlugin, ModelRegistry
-    from agents_core.evaluation import EvaluationRunner as LegacyRunner
-    from agents_core.testing import CallableEvaluator, EvaluationCase, EvaluationRunner
+    from agentic import ModelPlugin, ModelRegistry
+    from agentic.evaluation import EvaluationRunner as LegacyRunner
+    from agentic.testing import CallableEvaluator, EvaluationCase, EvaluationRunner
 
     assert LegacyRunner is EvaluationRunner
     models = ModelRegistry()
@@ -730,7 +730,7 @@ def test_evaluation_batch_uses_runtime_and_preserves_partial_scores():
 
 
 def test_named_handoff_resolves_each_hop_without_mutation():
-    from agents_core import HandoffPlugin
+    from agentic import HandoffPlugin
 
     seen = []
     agents = {
@@ -760,7 +760,7 @@ def test_named_handoff_resolves_each_hop_without_mutation():
 def test_workspace_tools_require_permission_and_approval(tmp_path):
     from types import SimpleNamespace
 
-    from agents_core import LocalSandbox, ToolPlugin, WorkspaceToolProvider
+    from agentic import LocalSandbox, ToolPlugin, WorkspaceToolProvider
 
     workspace = LocalSandbox(tmp_path)
     workspace.write_text("folder/note.txt", "before")
@@ -793,11 +793,11 @@ def test_workspace_tools_require_permission_and_approval(tmp_path):
 def test_workspace_legacy_types_process_and_resume(tmp_path):
     import sys
 
-    from agents_core import CommandResult, LocalSandbox
-    from agents_core.sandbox import WindowsLocalSandboxSession
-    from agents_core.sandbox.core import LocalSandbox as Core
-    from agents_core.sandbox.local_simple import LocalSandbox as Simple
-    from agents_core.sandbox.sandboxes.windows_local import ExecResult
+    from agentic import CommandResult, LocalSandbox
+    from agentic.sandbox import WindowsLocalSandboxSession
+    from agentic.sandbox.core import LocalSandbox as Core
+    from agentic.sandbox.local_simple import LocalSandbox as Simple
+    from agentic.sandbox.sandboxes.windows_local import ExecResult
 
     assert LocalSandbox is Core is Simple and ExecResult is CommandResult
     session = WindowsLocalSandboxSession(workspace_root=str(tmp_path))
@@ -813,9 +813,9 @@ def test_workspace_legacy_types_process_and_resume(tmp_path):
 
 
 def test_buffered_sessions_legacy_keywords_and_drain():
-    from agents_core import RealtimeSession, VoiceSession
-    from agents_core.realtime.core import RealtimeEvent, RealtimeSession as LegacyRealtime
-    from agents_core.voice.core import AudioFrame, VoiceSession as LegacyVoice
+    from agentic import RealtimeSession, VoiceSession
+    from agentic.realtime.core import RealtimeEvent, RealtimeSession as LegacyRealtime
+    from agentic.voice.core import AudioFrame, VoiceSession as LegacyVoice
 
     assert LegacyVoice is VoiceSession and LegacyRealtime is RealtimeSession
 
@@ -838,7 +838,7 @@ def test_buffered_sessions_legacy_keywords_and_drain():
 
 
 def test_voice_and_realtime_plugins_resume_once():
-    from agents_core import AudioFrame, RealtimePlugin, RealtimeSession, VoicePlugin, VoiceSession
+    from agentic import AudioFrame, RealtimePlugin, RealtimeSession, VoicePlugin, VoiceSession
 
     @function_tool(needs_approval=True)
     def approve():
@@ -876,7 +876,7 @@ def test_voice_and_realtime_plugins_resume_once():
 
 
 def test_voice_errors_and_realtime_cancellation():
-    from agents_core import AudioFrame, RealtimePlugin, RealtimeSession, VoicePlugin
+    from agentic import AudioFrame, RealtimePlugin, RealtimeSession, VoicePlugin
 
     events = RealtimeSession()
     runtime = AgentRuntime(
@@ -899,10 +899,10 @@ def test_voice_errors_and_realtime_cancellation():
 
 
 def test_result_plugin_approval_retry_replay_and_listener_isolation(caplog):
-    from agents_core import ResultPlugin, RunResultBase
-    from agents_core.items import ToolCallItem
-    from agents_core.result import RunResult as CanonicalResult
-    from agents_core.stream_events import RunItemStreamEvent
+    from agentic import ResultPlugin, RunResultBase
+    from agentic.items import ToolCallItem
+    from agentic.result import RunResult as CanonicalResult
+    from agentic.stream_events import RunItemStreamEvent
 
     seen = []
     attempts = []
@@ -947,7 +947,7 @@ def test_result_plugin_approval_retry_replay_and_listener_isolation(caplog):
 
 
 def test_result_plugin_handoff_and_request_isolation():
-    from agents_core import ResultPlugin
+    from agentic import ResultPlugin
 
     target = Agent("target", model=ScriptedModel([ModelResponse(text="ok")]))
     agent = Agent(
@@ -966,7 +966,7 @@ def test_result_plugin_handoff_and_request_isolation():
 
 
 def test_registry_builds_isolated_plugins_in_selected_order():
-    from agents_core import PluginRegistry, ResultPlugin, TracingPlugin
+    from agentic import PluginRegistry, ResultPlugin, TracingPlugin
 
     registry = PluginRegistry().register("tracing", TracingPlugin).register("results", ResultPlugin)
     agent = Agent("a", model=ScriptedModel([ModelResponse(text="ok")]))
@@ -988,9 +988,9 @@ def test_core_has_no_full_distribution_imports_or_duplicate_modules():
     import ast
     from pathlib import Path
 
-    import agents_core
+    import agentic
 
-    root = Path(agents_core.__file__).parent
+    root = Path(agentic.__file__).parent
     definitions = {}
     for source in root.rglob("*.py"):
         tree = ast.parse(source.read_text(encoding="utf-8-sig"))
@@ -1006,9 +1006,9 @@ def test_core_has_no_full_distribution_imports_or_duplicate_modules():
 
 
 def test_async_storage_and_trace_compatibility(tmp_path):
-    from agents_core import Message, SQLiteSession
-    from agents_core.extensions.memory.async_sqlite_session import AsyncSQLiteSession
-    from agents_core.tracing.util import gen_span_id, gen_trace_id
+    from agentic import Message, SQLiteSession
+    from agentic.extensions.memory.async_sqlite_session import AsyncSQLiteSession
+    from agentic.tracing.util import gen_span_id, gen_trace_id
 
     db = tmp_path / "shared.sqlite"
     session = AsyncSQLiteSession("one", db)
@@ -1026,7 +1026,7 @@ def test_async_storage_and_trace_compatibility(tmp_path):
 
 
 def test_legacy_protocol_constructors_feed_current_runner():
-    from agents_core import Message, ModelUsage, protocols
+    from agentic import Message, ModelUsage, protocols
 
     assert protocols.Message is Message and protocols.ModelUsage is ModelUsage
     call = protocols.ToolCall("call-1", "echo", {"value": "ok"})
@@ -1039,7 +1039,7 @@ def test_legacy_protocol_constructors_feed_current_runner():
 def test_context_repair_and_concurrent_runs():
     from pydantic import BaseModel
 
-    from agents_core import RunContext, RuntimeComponents, ToolContext, current_tool_context
+    from agentic import RunContext, RuntimeComponents, ToolContext, current_tool_context
 
     class Amount(BaseModel):
         n: int
@@ -1086,7 +1086,7 @@ def test_context_repair_and_concurrent_runs():
 
 
 def test_context_handoff_approval_and_rebinding():
-    from agents_core import RunContext, ToolContext
+    from agentic import RunContext, ToolContext
 
     @function_tool
     def remember(ctx: RunContext):
@@ -1120,7 +1120,7 @@ def test_context_handoff_approval_and_rebinding():
 
 
 def test_replace_engine_registry_protocol_tool_and_router():
-    from agents_core import RuntimeComponents, ToolPlugin, ToolRegistry, current_tool_context
+    from agentic import RuntimeComponents, ToolPlugin, ToolRegistry, current_tool_context
 
     events = []
 
@@ -1170,7 +1170,7 @@ def test_replace_engine_registry_protocol_tool_and_router():
 
 @pytest.mark.parametrize("failure", [PermissionError, asyncio.CancelledError])
 def test_tool_scope_reset_on_abort(failure):
-    from agents_core import current_tool_context
+    from agentic import current_tool_context
 
     @function_tool
     def stop():
@@ -1191,8 +1191,8 @@ def test_tool_scope_reset_on_abort(failure):
 
 
 def test_context_window_dynamic_tools_and_unknown_recovery():
-    from agents_core import ContextPlugin, ContextWindow, RunContext, UnknownToolError
-    from agents_core.agent import Message
+    from agentic import ContextPlugin, ContextWindow, RunContext, UnknownToolError
+    from agentic.agent import Message
 
     @function_tool(enabled=lambda scope: not scope.shared.get("ready", False))
     def prepare(ctx: RunContext):
@@ -1235,7 +1235,7 @@ def test_context_window_dynamic_tools_and_unknown_recovery():
 
 
 def test_tool_visibility_snapshot_and_resume_policy():
-    from agents_core import RunContext, ToolPlugin
+    from agentic import RunContext, ToolPlugin
 
     @function_tool
     def unlock(ctx: RunContext):
@@ -1271,7 +1271,7 @@ def test_tool_visibility_snapshot_and_resume_policy():
 
 
 def test_context_builder_override_and_validation():
-    from agents_core import ContextPlugin, ContextWindow, ModelInput
+    from agentic import ContextPlugin, ContextWindow, ModelInput
 
     class Builder:
         def build(self, scope, messages):
@@ -1291,9 +1291,9 @@ def test_context_builder_override_and_validation():
 
 
 def test_context_window_keeps_retrieval_and_summary_out_of_session():
-    from agents_core import ContextPlugin, ContextWindow
-    from agents_core.agent import Message
-    from agents_core.memory import ContextCompressor, InMemoryLongTermMemory, MemoryPlugin
+    from agentic import ContextPlugin, ContextWindow
+    from agentic.agent import Message
+    from agentic.memory import ContextCompressor, InMemoryLongTermMemory, MemoryPlugin
 
     class Model:
         async def generate(self, messages, tools, *, system):
@@ -1326,7 +1326,7 @@ def test_context_window_keeps_retrieval_and_summary_out_of_session():
 def test_approved_tool_mapping_and_structured_answer_repair():
     from pydantic import BaseModel
 
-    from agents_core import JsonOutput, OutputPlugin, ResultPlugin, ToolPlugin
+    from agentic import JsonOutput, OutputPlugin, ResultPlugin, ToolPlugin
 
     class Invoice(BaseModel):
         total: int
@@ -1374,7 +1374,7 @@ def test_approved_tool_mapping_and_structured_answer_repair():
 
 
 def test_output_contract_limits_and_no_tool_replay():
-    from agents_core import JsonOutput, OutputValidationError
+    from agentic import JsonOutput, OutputValidationError
 
     @function_tool
     def forbidden():
@@ -1397,7 +1397,7 @@ def test_output_contract_limits_and_no_tool_replay():
 
 
 def test_async_output_codec_after_handoff_and_run_override():
-    from agents_core import JsonOutput, RuntimeComponents
+    from agentic import JsonOutput, RuntimeComponents
 
     class Codec:
         async def instructions(self, scope):
@@ -1419,7 +1419,7 @@ def test_async_output_codec_after_handoff_and_run_override():
 
 
 def test_custom_tool_access_and_exclusive_resume():
-    from agents_core import DefaultToolAccess, ToolPlugin
+    from agentic import DefaultToolAccess, ToolPlugin
 
     async def scenario():
         entered, release = asyncio.Event(), asyncio.Event()
@@ -1464,7 +1464,7 @@ def test_custom_tool_access_and_exclusive_resume():
 
 
 def test_approved_failure_consumes_decision_and_tool_retry_is_independent():
-    from agents_core import RetryPolicy, RuntimeComponents, ToolExecution
+    from agentic import RetryPolicy, RuntimeComponents, ToolExecution
 
     effects = []
 
@@ -1492,7 +1492,7 @@ def test_approved_failure_consumes_decision_and_tool_retry_is_independent():
 
 
 def test_total_tool_timeout_cancels_once_then_returns_feedback():
-    from agents_core import ToolExecution, ToolPlugin
+    from agentic import ToolExecution, ToolPlugin
 
     calls = []
 
@@ -1526,9 +1526,9 @@ def test_total_tool_timeout_cancels_once_then_returns_feedback():
 def test_component_registry_cross_module_replacement():
     from contextlib import contextmanager
 
-    from agents_core import ComponentRegistry, Model, PluginPipeline, ResultPlugin, RunState
-    from agents_core.agent import Model as AgentModel
-    from agents_core.result import ResultJournal
+    from agentic import ComponentRegistry, Model, PluginPipeline, ResultPlugin, RunState
+    from agentic.agent import Model as AgentModel
+    from agentic.result import ResultJournal
 
     assert Model is AgentModel
     seen = []
@@ -1593,7 +1593,7 @@ def test_component_registry_cross_module_replacement():
 
 
 def test_component_factory_isolation_precedence_and_validation():
-    from agents_core import ComponentRegistry, RuntimeComponents
+    from agentic import ComponentRegistry, RuntimeComponents
 
     registry = (
         ComponentRegistry()
@@ -1625,7 +1625,7 @@ def test_component_factory_isolation_precedence_and_validation():
 
 
 def test_close_continues_after_adapter_failure_and_deduplicates():
-    from agents_core import RuntimeComponents
+    from agentic import RuntimeComponents
 
     closed = []
 
@@ -1660,7 +1660,7 @@ def test_close_continues_after_adapter_failure_and_deduplicates():
 
 
 def test_evaluation_accepts_independent_runtime_and_engine():
-    from agents_core import EvaluationCase, EvaluationRunner
+    from agentic import EvaluationCase, EvaluationRunner
 
     class ExternalRuntime:
         async def run(self, value):
@@ -1677,7 +1677,7 @@ def test_evaluation_accepts_independent_runtime_and_engine():
 
 
 def test_shared_registry_contract_across_modules():
-    from agents_core import (
+    from agentic import (
         A2AAgent,
         A2ARegistry,
         ComponentRegistry,
@@ -1724,7 +1724,7 @@ def test_shared_registry_contract_across_modules():
 
 
 def test_tool_sets_selection_discovery_and_handoff():
-    from agents_core import RuntimeComponents, ToolPlugin, ToolRegistry, ToolSet, ToolSets
+    from agentic import RuntimeComponents, ToolPlugin, ToolRegistry, ToolSet, ToolSets
 
     @function_tool
     def first():
@@ -1777,7 +1777,7 @@ def test_tool_sets_selection_discovery_and_handoff():
 
 
 def test_tool_set_invalid_composition_fails_before_model():
-    from agents_core import ToolRegistry, ToolSet, ToolSets
+    from agentic import ToolRegistry, ToolSet, ToolSets
 
     @function_tool
     def echo():
@@ -1800,7 +1800,7 @@ def test_tool_set_invalid_composition_fails_before_model():
 def test_universal_registry_direct_sources_and_agent_execution(tmp_path):
     from types import SimpleNamespace
 
-    from agents_core import (
+    from agentic import (
         A2AAgent,
         LocalSandbox,
         MCPTool,
@@ -1867,7 +1867,7 @@ def test_universal_registry_direct_sources_and_agent_execution(tmp_path):
 
 
 def test_universal_registry_atomic_async_and_adapter():
-    from agents_core import ToolRegistry, ToolSet
+    from agentic import ToolRegistry, ToolSet
 
     def first():
         return 1

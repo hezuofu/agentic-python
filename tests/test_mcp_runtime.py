@@ -2,10 +2,10 @@ import asyncio
 
 import pytest
 
-from agents_core.agent import Agent
-from agents_core.mcp import MCPRegistry, MCPTool
-from agents_core.protocol import ModelResponse, ToolCall
-from agents_core.runner import Runner
+from agentic.agent import Agent
+from agentic.mcp import MCPRegistry, MCPTool
+from agentic.protocol import ModelResponse, ToolCall
+from agentic.runner import Runner
 
 SCHEMA = {
     "type": "object",
@@ -56,8 +56,8 @@ def test_roundtrip(use_async):
 
 
 def test_tool_plugin():
-    from agents_core import AgentRuntime, ToolPlugin, function_tool
-    from agents_core.models import CallableModel
+    from agentic import AgentRuntime, ToolPlugin, function_tool
+    from agentic.models import CallableModel
 
     @function_tool
     def local() -> str:
@@ -88,7 +88,7 @@ def test_tool_plugin():
 
 
 def test_client_provider_preserves_descriptors_and_validates_before_dispatch():
-    from agents_core import AgentRuntime, MCPToolProvider, ScriptedModel, ToolPlugin
+    from agentic import AgentRuntime, MCPToolProvider, ScriptedModel, ToolPlugin
 
     descriptors = [MCPTool("first", input_schema=SCHEMA), MCPTool("second", input_schema=SCHEMA)]
     calls = []

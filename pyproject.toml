@@ -140,10 +140,10 @@ exclude = [
 ]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src/agents_core", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
+include = ["/src/api", "/src/agentic", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/agents_core"]
+packages = ["src/api", "src/agentic"]
 
 
 [tool.ruff]
@@ -171,8 +171,8 @@ select = [
   "TRY201", # needless exception name in raise statements
   "UP", # pyupgrade
 ]
-isort = { combine-as-imports = true, known-first-party = ["agents_core"] }
-logger-objects = ["agents_core.logger.logger"]
+isort = { combine-as-imports = true, known-first-party = ["agentic", "api"] }
+logger-objects = ["agentic.logger.logger"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -213,21 +213,21 @@ module = ["vercel", "vercel.*"]
 ignore_missing_imports = true
 
 [tool.coverage.run]
-source = ["src/agents_core"]
+source = ["src/api", "src/agentic"]
 omit = [
   "tests/*",
-  "src/agents_core/sandbox/sandboxes/*.py",
-  "src/agents_core/sandbox/task_context.py",
-  "src/agents_core/sandbox/task_runtime.py",
-  "src/agents_core/sandbox/materialization.py",
-  "src/agents_core/sandbox/entries/artifacts.py",
-  "src/agents_core/sandbox/entries/mounts/*.py",
-  "src/agents_core/sandbox/util/checksums.py",
-  "src/agents_core/sandbox/util/deep_merge.py",
-  "src/agents_core/sandbox/util/github.py",
-  "src/agents_core/sandbox/util/iterator_io.py",
-  "src/agents_core/sandbox/util/parse_utils.py",
-  "src/agents_core/sandbox/util/tar_utils.py",
+  "src/agentic/sandbox/sandboxes/*.py",
+  "src/agentic/sandbox/task_context.py",
+  "src/agentic/sandbox/task_runtime.py",
+  "src/agentic/sandbox/materialization.py",
+  "src/agentic/sandbox/entries/artifacts.py",
+  "src/agentic/sandbox/entries/mounts/*.py",
+  "src/agentic/sandbox/util/checksums.py",
+  "src/agentic/sandbox/util/deep_merge.py",
+  "src/agentic/sandbox/util/github.py",
+  "src/agentic/sandbox/util/iterator_io.py",
+  "src/agentic/sandbox/util/parse_utils.py",
+  "src/agentic/sandbox/util/tar_utils.py",
 ]
 
 [tool.coverage.report]

@@ -5,14 +5,14 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from agents_core import (
+from agentic import (
     Agent,
     AgentRuntime,
     ChatCompletionsHTTPModel,
     ToolContext,
     function_tool,
 )
-from agents_core.protocol import Message, ToolCall
+from agentic.protocol import Message, ToolCall
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -241,7 +241,7 @@ def test_a2a_tool_http_approval_and_result(monkeypatch):
     import urllib.request
     from types import SimpleNamespace
 
-    from agents_core import (
+    from agentic import (
         A2ARegistry,
         A2AToolProvider,
         ApprovalDecision,
@@ -249,7 +249,7 @@ def test_a2a_tool_http_approval_and_result(monkeypatch):
         ScriptedModel,
         ToolPlugin,
     )
-    from agents_core.a2a import A2AAgent
+    from agentic.a2a import A2AAgent
 
     class Transport:
         async def send(self, url, payload):
