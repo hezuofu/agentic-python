@@ -5,6 +5,7 @@ from dataclasses import dataclass, fields, replace
 from typing import Any, Protocol
 
 from .agent import Agent, Message, Model, ModelRouter
+from .context_budget import ContextBudget
 from .contracts import (
     ApprovalService,
     AuditSink,
@@ -22,8 +23,9 @@ from .contracts import (
 )
 from .governance import TokenBudget
 from .memory import InMemorySession, Session
-from .result import OutputCodec
+from .result import OutputCodec, RunResultStreaming
 from .runner import ContextBuilder, Runner, RunResult, RunState
+from .tenancy import TenantAccessDenied, _check_agent, current_principal
 from .tools import (
     RunContext,
     ToolAccess,
@@ -72,6 +74,7 @@ class RuntimeComponents:
     result_journal: ResultSink | None = None
     engine: RunEngine | None = None
     pipeline_factory: Callable[[tuple[RuntimePlugin, ...]], RunPipeline] | None = None
+    context_budget: ContextBudget | None = None
 
     def __post_init__(self):
         methods = {
@@ -82,6 +85,7 @@ class RuntimeComponents:
             "hitl": ("request",),
             "tracer": ("start",),
             "context_builder": ("build",),
+            "context_budget": ("fit",),
             "engine": ("run",),
             "tool_access": ("authorize", "requires_approval"),
             "tool_executor": ("execute",),
@@ -331,11 +335,24 @@ class AgentRuntime:
         engine = overrides.pop("engine", None)
         if engine is None:
             engine = self.engine
-        options.update({key: value for key, value in overrides.items() if value is not None})
+        options.update(
+            {
+                key: value
+                for key, value in overrides.items()
+                if value is not None or key == "max_identical_tool_batches"
+            }
+        )
         agent = self.agent
+        _check_agent(agent.name)
+        if current_principal() is not None and engine is not Runner:
+            raise TenantAccessDenied("Tenant runs require the standard Runner")
         if self.plugins or self.components.pipeline_factory is not None:
             agent = agent.for_run()
         return await self.pipeline.execute(RunInvocation(agent, input, state, options), engine)
+
+    def run_streamed(self, input: Any = None, **options: Any) -> RunResultStreaming:
+        """Stream through the same components and plugin pipeline as run()."""
+        return RunResultStreaming._start(lambda emit: self.run(input, _stream_emit=emit, **options))
 
     async def aclose(self) -> None:
         """Close owned model, routed models, and session resources once."""

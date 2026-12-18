@@ -7,11 +7,11 @@ import math
 import os
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Generator, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..agent import Message, ModelResponse, ModelUsage, ToolCall
+from ..agent import Message, ModelResponse, ModelTextDelta, ModelUsage, ToolCall
 
 logger = logging.getLogger("agentic_framework.models.http")
 
@@ -34,6 +34,7 @@ class ChatCompletionsHTTPModel:
         temperature: float | None = None,
         max_tokens: int | None = None,
         extra_body: dict[str, Any] | None = None,
+        provider_name: str | None = None,
     ):
         if not base_url.startswith(("https://", "http://")):
             raise ValueError("base_url must be an http(s) URL")
@@ -53,6 +54,7 @@ class ChatCompletionsHTTPModel:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key.strip()
         self.model = model.strip()
+        self.provider_name = provider_name.strip() if provider_name else None
         self.timeout = timeout
         self.extra_headers = {
             key: value
@@ -76,15 +78,16 @@ class ChatCompletionsHTTPModel:
         base_url = os.environ[f"{prefix}BASE_URL"]
         api_key = os.environ[f"{prefix}API_KEY"]
         selected_model = model or os.environ[f"{prefix}MODEL"]
-        temperature = os.getenv(f"{prefix}TEMPERATURE")
-        max_tokens = os.getenv(f"{prefix}MAX_TOKENS")
+        temperature = os.getenv(f"{prefix}TEMPERATURE", "").strip()
+        max_tokens = os.getenv(f"{prefix}MAX_TOKENS", "").strip()
         return cls(
             base_url=base_url,
             api_key=api_key,
             model=selected_model,
-            timeout=float(os.getenv(f"{prefix}TIMEOUT", "120")),
-            temperature=float(temperature) if temperature is not None else None,
-            max_tokens=int(max_tokens) if max_tokens is not None else None,
+            timeout=float(os.getenv(f"{prefix}TIMEOUT", "").strip() or "120"),
+            temperature=float(temperature) if temperature else None,
+            max_tokens=int(max_tokens) if max_tokens else None,
+            provider_name=os.getenv(f"{prefix}PROVIDER_NAME"),
         )
 
     async def close(self) -> None:
@@ -94,6 +97,10 @@ class ChatCompletionsHTTPModel:
     async def generate(
         self, messages: Sequence[Message], tools=(), *, system: str | None = None
     ) -> ModelResponse:
+        raw = await asyncio.to_thread(self._post, self._payload(messages, tools, system))
+        return self._parse(raw)
+
+    def _payload(self, messages, tools, system) -> dict[str, Any]:
         wire_messages = []
         if system:
             wire_messages.append({"role": "system", "content": system})
@@ -117,15 +124,50 @@ class ChatCompletionsHTTPModel:
             payload["max_tokens"] = self.max_tokens
         if tools:
             payload["tools"] = [self._normalize_tool_schema(tool) for tool in tools]
-        reserved = {"model", "messages", "tools"}
+        reserved = {"model", "messages", "tools", "stream"}
         overlap = reserved.intersection(self.extra_body)
         if overlap:
             raise ValueError(
                 f"extra_body cannot override reserved fields: {', '.join(sorted(overlap))}"
             )
         payload.update(self.extra_body)
-        raw = await asyncio.to_thread(self._post, payload)
-        return self._parse(raw)
+        return payload
+
+    async def stream(
+        self, messages: Sequence[Message], tools=(), *, system: str | None = None
+    ) -> AsyncIterator[ModelTextDelta | ModelResponse]:
+        payload = self._payload(messages, tools, system)
+        payload["stream"] = True
+        payload.setdefault("stream_options", {"include_usage": True})
+        chunks = self._stream_data(payload)
+        assembled = _ChatStream()
+        loop = asyncio.get_running_loop()
+        pending: asyncio.Future[str | None] | None = None
+        try:
+            while True:
+                pending = loop.run_in_executor(None, next, chunks, None)
+                data = await asyncio.shield(pending)
+                if data is None:
+                    raise ValueError("chat-completions stream disconnected before [DONE]")
+                if data == "[DONE]":
+                    break
+                delta = assembled.add(json.loads(data))
+                if delta:
+                    yield ModelTextDelta(delta)
+        finally:
+            if pending is not None and not pending.done():
+                # The blocking read still owns the iterator. Close once that read returns.
+                def close_after_read(read: asyncio.Future[str | None]) -> None:
+                    if not read.cancelled():
+                        read.exception()
+                    chunks.close()
+
+                pending.add_done_callback(close_after_read)
+            else:
+                if pending is not None and not pending.cancelled():
+                    pending.exception()
+                chunks.close()
+        yield self._parse(assembled.finish())
 
     @staticmethod
     def _normalize_tool_schema(tool: dict[str, Any]) -> dict[str, Any]:
@@ -141,7 +183,7 @@ class ChatCompletionsHTTPModel:
             function["strict"] = tool["strict"]
         return {"type": "function", "function": function}
 
-    def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _open(self, payload: dict[str, Any]):
         request = urllib.request.Request(
             f"{self.base_url}/chat/completions",
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -153,14 +195,34 @@ class ChatCompletionsHTTPModel:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return json.loads(response.read().decode("utf-8"))
+            return urllib.request.urlopen(request, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             exc.close()
             logger.error("Model endpoint returned HTTP %s", exc.code)
             raise RuntimeError(f"model HTTP {exc.code}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"model connection failed: {exc.reason}") from exc
+
+    def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._open(payload) as response:
+            body: dict[str, Any] = json.loads(response.read().decode("utf-8"))
+            return body
+
+    def _stream_data(self, payload: dict[str, Any]) -> Generator[str, None, None]:
+        with self._open(payload) as response:
+            if response.headers.get_content_type() != "text/event-stream":
+                raise ValueError("expected text/event-stream from chat-completions endpoint")
+            data: list[str] = []
+            for raw_line in response:
+                line = raw_line.decode("utf-8").rstrip("\r\n")
+                if not line:
+                    if data:
+                        yield "\n".join(data)
+                        data.clear()
+                    continue
+                field, _, value = line.partition(":")
+                if field == "data":
+                    data.append(value.removeprefix(" "))
 
     @staticmethod
     def _tool_call_to_wire(call: Any) -> dict[str, Any]:
@@ -227,8 +289,111 @@ class ChatCompletionsHTTPModel:
             text=content or "",
             tool_calls=calls,
             usage=ModelUsage(
-                requests=1, input_tokens=prompt_tokens, output_tokens=completion_tokens
+                requests=1,
+                input_tokens=prompt_tokens,
+                output_tokens=completion_tokens,
+                reported_tokens=frozenset(
+                    key
+                    for key, wire in (
+                        ("input_tokens", "prompt_tokens"),
+                        ("output_tokens", "completion_tokens"),
+                    )
+                    if wire in usage
+                ),
             ),
             raw=raw,
             finish_reason=choice.get("finish_reason"),
+            response_id=raw["id"] if isinstance(raw.get("id"), str) else None,
+            response_model=raw["model"] if isinstance(raw.get("model"), str) else None,
         )
+
+
+class _ChatStream:
+    def __init__(self) -> None:
+        self.text: list[str] = []
+        self.calls: dict[int, dict[str, list[str]]] = {}
+        self.usage: dict[str, Any] = {}
+        self.reason: str | None = None
+        self.metadata: dict[str, str] = {}
+
+    def add(self, chunk: Any) -> str:
+        if not isinstance(chunk, dict):
+            raise ValueError("invalid chat-completions stream chunk")
+        if chunk.get("error") is not None:
+            raise RuntimeError("model reported a chat-completions stream error")
+        for key in ("id", "model"):
+            value = chunk.get(key)
+            if isinstance(value, str) and value:
+                self.metadata.setdefault(key, value)
+        usage = chunk.get("usage")
+        if usage is not None:
+            if not isinstance(usage, dict):
+                raise ValueError("invalid chat-completions stream usage")
+            self.usage = usage
+        choices = chunk.get("choices")
+        if not isinstance(choices, list):
+            raise ValueError("invalid chat-completions stream choices")
+        text = ""
+        for choice in choices:
+            if not isinstance(choice, dict):
+                raise ValueError("invalid chat-completions stream choice")
+            if choice.get("index", 0) != 0:
+                continue
+            delta = choice.get("delta")
+            if self.reason is not None:
+                if usage is not None and delta == {} and choice.get("finish_reason") is None:
+                    continue
+                raise ValueError("unexpected chat-completions choice delta")
+            if not isinstance(delta, dict):
+                raise ValueError("unexpected chat-completions choice delta")
+            content = delta.get("content")
+            if content is not None:
+                if not isinstance(content, str):
+                    raise ValueError("chat-completions text delta must be a string")
+                self.text.append(content)
+                text += content
+            calls = delta.get("tool_calls")
+            if calls is not None:
+                if not isinstance(calls, list):
+                    raise ValueError("invalid chat-completions tool deltas")
+                for call in calls:
+                    self._add_call(call)
+            reason = choice.get("finish_reason")
+            if reason is not None:
+                if not isinstance(reason, str):
+                    raise ValueError("invalid chat-completions finish reason")
+                self.reason = reason
+        return text
+
+    def _add_call(self, call: Any) -> None:
+        index = call.get("index") if isinstance(call, dict) else None
+        if type(index) is not int or index < 0:
+            raise ValueError("invalid chat-completions tool index")
+        fn = call.get("function", {})
+        if not isinstance(fn, dict) or call.get("type") not in (None, "function"):
+            raise ValueError("invalid chat-completions function delta")
+        target = self.calls.setdefault(index, {k: [] for k in ("id", "name", "arguments")})
+        for key, source in (("id", call), ("name", fn), ("arguments", fn)):
+            fragment = source.get(key)
+            if fragment is not None:
+                if not isinstance(fragment, str):
+                    raise ValueError("chat-completions function fragments must be text")
+                target[key].append(fragment)
+
+    def finish(self) -> dict[str, Any]:
+        if self.reason not in ("stop", "tool_calls") or bool(self.calls) != (
+            self.reason == "tool_calls"
+        ):
+            raise ValueError("chat-completions stream did not finish with a complete response")
+        calls = []
+        for index in sorted(self.calls):
+            fields = {key: "".join(values) for key, values in self.calls[index].items()}
+            if not all(fields.values()):
+                raise ValueError("incomplete chat-completions tool call")
+            calls.append({"id": fields.pop("id"), "function": fields})
+        message = {"content": "".join(self.text), "tool_calls": calls}
+        return {
+            **self.metadata,
+            "choices": [{"message": message, "finish_reason": self.reason}],
+            "usage": self.usage,
+        }

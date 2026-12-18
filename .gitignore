@@ -103,6 +103,7 @@ celerybeat.pid
 # Environments
 .python-version
 .env*
+!.env.example
 .venv
 .venv*
 env/

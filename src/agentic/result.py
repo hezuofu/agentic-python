@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeAlias
@@ -102,6 +104,8 @@ class RawResponsesStreamEvent:
 
     type: Literal["raw_response_event"] = "raw_response_event"
     """The type of the event."""
+    run_id: str = "run"
+    turn: int = 0
 
 
 @dataclass
@@ -175,13 +179,61 @@ class RunResult(RunResultBase):
 
 
 class RunResultStreaming:
-    def __init__(self, events, final=None):
+    """Single-consumer run stream. Use as an async context manager when stopping early."""
+
+    def __init__(self, events: AsyncIterator[StreamEvent], final: RunResult | None = None):
         self.events = events
         self.final = final
 
-    async def stream_events(self):
-        async for e in self.events:
-            yield e
+    @classmethod
+    def _start(
+        cls, run: Callable[[Callable[[StreamEvent], Awaitable[None]]], Awaitable[RunResult]]
+    ) -> RunResultStreaming:
+        async def consume() -> AsyncGenerator[StreamEvent, None]:
+            queue: asyncio.Queue[StreamEvent] = asyncio.Queue(maxsize=1)
+
+            async def produce() -> RunResult:
+                return await run(queue.put)
+
+            producer = asyncio.create_task(produce())
+            try:
+                while not producer.done() or not queue.empty():
+                    if not queue.empty():
+                        yield queue.get_nowait()
+                        continue
+                    next_event = asyncio.create_task(queue.get())
+                    try:
+                        ready, _ = await asyncio.wait(
+                            (producer, next_event), return_when=asyncio.FIRST_COMPLETED
+                        )
+                        if next_event in ready:
+                            yield next_event.result()
+                    finally:
+                        next_event.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await next_event
+                result.final = await producer
+            finally:
+                if not producer.done():
+                    producer.cancel()
+                await asyncio.gather(producer, return_exceptions=True)
+
+        result = cls(consume())
+        return result
+
+    def stream_events(self) -> AsyncIterator[StreamEvent]:
+        return self.events
+
+    async def aclose(self) -> None:
+        close = getattr(self.events, "aclose", None)
+        if close is not None:
+            await close()
+
+    async def __aenter__(self) -> RunResultStreaming:
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        await self.aclose()
 
 
 @dataclass(slots=True)
@@ -231,6 +283,15 @@ class ResultJournal:
                 run_id=self.run_id,
             )
         )
+
+
+class _StreamingJournal(ResultJournal):
+    def __init__(self, run_id: str, emit: Callable[[StreamEvent], Awaitable[None]]):
+        super().__init__(run_id, ())
+        self.emit = emit
+
+    async def publish(self, event: RunItemStreamEvent) -> None:
+        await self.emit(deepcopy(event))
 
 
 class _ResultFanout:

@@ -32,9 +32,14 @@ Homepage = "https://example.invalid/agentic-framework"
 Repository = "https://example.invalid/agentic-framework/repository"
 
 [project.optional-dependencies]
+otel = ["opentelemetry-sdk>=1.30,<2"]
+api = ["anyio>=4,<5", "fastapi>=0.110,<1", "uvicorn>=0.30,<1", "python-dotenv>=1,<2"]
+mcp = ["mcp>=2.3,<3", "httpx2>=2.12,<3"]
 voice = ["numpy", "websockets"]
 a2a = [
-    "a2a-sdk[http-server]>=1.4.0,<2",
+    "a2a-sdk[http-server,signing]>=1.4.0,<2",
+    "httpx>=0.28.1,<1",
+    "httpx-sse>=0.4,<1",
     "protobuf>=5.29.6,!=6.30.*,!=6.31.*,!=6.32.*,!=6.33.0.*,!=6.33.1.*,!=6.33.2.*,!=6.33.3.*,!=6.33.4.*",
 ]
 viz = ["graphviz>=0.17"]
@@ -87,6 +92,7 @@ temporal = [
 
 [dependency-groups]
 dev = [
+  "mcp>=2.3,<3",
   "mypy",
   "ruff==0.17.1",
   "pytest>=9.0.3",
@@ -112,6 +118,7 @@ dev = [
   "mkdocs-static-i18n>=1.3.0",
   "eval-type-backport>=0.2.2",
   "fastapi >= 0.110.0, <1",
+  "httpx>=0.25,<1",
   "aiosqlite>=0.21.0",
   "cryptography>=45.0,<51",
   "fakeredis>=2.31.3",

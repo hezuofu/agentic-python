@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from ..agent import Agent, Handoff, Message, handoff
 from ..contracts import NamedRegistry, RegistryAPI
 from ..tools import FunctionTool
+from .a2a_v1 import A2AClient, A2AProtocolError, A2AV1Agent, connect_a2a
 
 if TYPE_CHECKING:
     from ..runner import RunResult
@@ -27,6 +28,10 @@ __all__ = [
     "A2ATask",
     "A2ATransport",
     "A2AAgent",
+    "A2AClient",
+    "A2AProtocolError",
+    "A2AV1Agent",
+    "connect_a2a",
     "A2ARegistry",
     "A2AToolProvider",
     "HandoffPlugin",
@@ -164,19 +169,19 @@ class A2AAgent:
         return response.get("result", response)
 
 
-class A2ARegistry(NamedRegistry[A2AAgent]):
+class A2ARegistry(NamedRegistry[A2AAgent | A2AV1Agent]):
     kind = "A2A agent"
 
     @property
-    def agents(self) -> dict[str, A2AAgent]:
+    def agents(self) -> dict[str, A2AAgent | A2AV1Agent]:
         return self._entries
 
     def _validate(self, name, value):
-        if not isinstance(value, A2AAgent):
+        if not isinstance(value, A2AAgent | A2AV1Agent):
             raise TypeError("Expected A2AAgent")
         super()._validate(name, value)
 
-    def register(self, agent: A2AAgent) -> A2ARegistry:
+    def register(self, agent: A2AAgent | A2AV1Agent) -> A2ARegistry:
         self.add(getattr(agent, "name", ""), agent)
         return self
 
@@ -189,7 +194,7 @@ class A2AToolProvider:
 
     def __init__(
         self,
-        registry: RegistryAPI[A2AAgent],
+        registry: RegistryAPI[A2AAgent | A2AV1Agent],
         *,
         needs_approval: bool | Callable[..., Any] = False,
         permissions: Iterable[str] = (),

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -12,6 +14,9 @@ from ..util import _alias_modules
 
 __all__ = [
     "CommandResult",
+    "DockerSandbox",
+    "DockerSandboxOptions",
+    "SandboxOutputLimit",
     "LocalSandbox",
     "Workspace",
     "WorkspaceToolProvider",
@@ -30,8 +35,8 @@ class CommandResult:
 
 
 class Workspace(Protocol):
-    def read_text(self, path: str) -> str: ...
-    def write_text(self, path: str, text: str, /) -> None: ...
+    def read_text(self, path: str) -> str | Awaitable[str]: ...
+    def write_text(self, path: str, text: str, /) -> None | Awaitable[None]: ...
 
 
 class LocalSandbox:
@@ -94,18 +99,25 @@ class WorkspaceToolProvider:
         @function_tool(name="workspace_read", permissions={"workspace:read"})
         async def read(path: str) -> str:
             """Read a UTF-8 file from the workspace."""
-            return await asyncio.to_thread(self.workspace.read_text, path)
+            result = await asyncio.to_thread(self.workspace.read_text, path)
+            return await result if inspect.isawaitable(result) else result
 
         @function_tool(name="workspace_write", permissions={"workspace:write"}, needs_approval=True)
         async def write(path: str, text: str) -> str:
             """Replace a workspace file with UTF-8 text."""
-            await asyncio.to_thread(self.workspace.write_text, path, text)
+            result = await asyncio.to_thread(self.workspace.write_text, path, text)
+            if inspect.isawaitable(result):
+                await result
             return path
 
         return [read, write] if self.writable else [read]
 
 
 def __getattr__(name: str):
+    if name in {"DockerSandbox", "DockerSandboxOptions", "SandboxOutputLimit"}:
+        from .sandboxes import docker
+
+        return getattr(docker, name)
     if name in {
         "PlatformLocalSandboxClient",
         "PlatformLocalSandboxSession",

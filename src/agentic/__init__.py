@@ -12,11 +12,14 @@ from .agent import (
     Handoff,
     Message,
     ModelResponse,
+    ModelTextDelta,
     ModelUsage,
     StreamEvent,
     ToolCall,
     handoff,
 )
+from .checkpoints import RunCheckpoint, RunCheckpointError, SQLiteRunCheckpointStore
+from .context_budget import ContextBudget, ContextBudgetExceeded, RequestTokenCounter
 from .contracts import (
     ApprovalService,
     AuditSink,
@@ -49,15 +52,26 @@ from .governance import (
 )
 from .handoffs import (
     A2AAgent,
+    A2AClient,
+    A2AProtocolError,
     A2ARegistry,
     A2ATask,
     A2AToolProvider,
     A2ATransport,
+    A2AV1Agent,
     AgentCard,
     AgentSkill,
     HandoffPlugin,
+    connect_a2a,
 )
-from .mcp import MCPClient, MCPRegistry, MCPTool, MCPToolProvider
+from .mcp import (
+    MCPClient,
+    MCPRegistry,
+    MCPRemoteToolError,
+    MCPTool,
+    MCPToolProvider,
+    streamable_http_mcp_client,
+)
 from .memory import (
     InMemorySession,
     Session,
@@ -122,7 +136,15 @@ from .result import (
     ToolCallItem,
     ToolCallOutputItem,
 )
-from .runner import ContextBuilder, ContextWindow, ModelInput, Runner, RunResult, RunState
+from .runner import (
+    ContextBuilder,
+    ContextWindow,
+    ModelInput,
+    Runner,
+    RunResult,
+    RunState,
+    ToolLoopError,
+)
 from .runtime import (
     AgentRuntime,
     ComponentRegistry,
@@ -137,9 +159,11 @@ from .runtime import (
     RuntimePlugin,
 )
 from .sandbox import CommandResult, LocalSandbox, Workspace, WorkspaceToolProvider
+from .subagents import SubagentApprovalRequired, SubagentDepthError
 from .testing import (
     CallableEvaluator,
     EvaluationCase,
+    EvaluationGateError,
     EvaluationPlugin,
     EvaluationReport,
     EvaluationResult,
@@ -147,6 +171,9 @@ from .testing import (
     EvaluationScorer,
     Evaluator,
     ExactMatchEvaluator,
+    JudgeEvaluationError,
+    JudgeVerdict,
+    LLMJudgeEvaluator,
 )
 from .tools import (
     DefaultToolAccess,
@@ -208,6 +235,9 @@ _aliases = (
 _alias_modules(__name__, **{name: globals()[name] for name in _aliases})
 
 __all__ = [
+    "RunCheckpoint",
+    "RunCheckpointError",
+    "SQLiteRunCheckpointStore",
     "ModelRouting",
     "ToolCatalog",
     "AuditSink",
@@ -223,6 +253,10 @@ __all__ = [
     "ResultSink",
     "RunPipeline",
     "A2AAgent",
+    "A2AClient",
+    "A2AProtocolError",
+    "A2AV1Agent",
+    "connect_a2a",
     "A2ARegistry",
     "A2ATask",
     "A2AToolProvider",
@@ -243,6 +277,8 @@ __all__ = [
     "AuditEvent",
     "AuditLogger",
     "BudgetExceeded",
+    "SubagentApprovalRequired",
+    "SubagentDepthError",
     "BudgetManager",
     "CallableEvaluator",
     "CallableModel",
@@ -250,12 +286,18 @@ __all__ = [
     "CommandResult",
     "ContextCompressor",
     "EvaluationCase",
+    "EvaluationGateError",
     "EvaluationPlugin",
     "EvaluationReport",
     "EvaluationResult",
     "EvaluationRunner",
     "EvaluationScorer",
+    "JudgeEvaluationError",
+    "JudgeVerdict",
+    "LLMJudgeEvaluator",
     "MCPToolProvider",
+    "MCPRemoteToolError",
+    "streamable_http_mcp_client",
     "Evaluator",
     "ExactMatchEvaluator",
     "FunctionTool",
@@ -291,6 +333,7 @@ __all__ = [
     "ModelRegistry",
     "ModelResolver",
     "ModelResponse",
+    "ModelTextDelta",
     "ModelRouter",
     "ModelSettings",
     "ModelTracing",
@@ -315,8 +358,12 @@ __all__ = [
     "RunResultBase",
     "RunResultStreaming",
     "RunState",
+    "ToolLoopError",
     "Runner",
     "ContextBuilder",
+    "ContextBudget",
+    "ContextBudgetExceeded",
+    "RequestTokenCounter",
     "ContextWindow",
     "ModelInput",
     "ContextPlugin",

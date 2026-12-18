@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from ..agent import ScriptedModel
 from ..runtime import RunEngine
+from .judge import JudgeEvaluationError, JudgeVerdict, LLMJudgeEvaluator
 
 if TYPE_CHECKING:
     from ..runner import RunResult
@@ -23,6 +24,10 @@ __all__ = [
     "EvaluationRunner",
     "EvaluationScorer",
     "EvaluationPlugin",
+    "EvaluationGateError",
+    "JudgeEvaluationError",
+    "JudgeVerdict",
+    "LLMJudgeEvaluator",
 ]
 
 
@@ -42,6 +47,7 @@ class EvaluationResult:
     scores: dict[str, float]
     passed: bool
     error: str | None = None
+    judgments: dict[str, JudgeVerdict] = field(default_factory=dict)
 
 
 class Evaluator(Protocol):
@@ -49,7 +55,7 @@ class Evaluator(Protocol):
 
     def evaluate(
         self, case: EvaluationCase, actual: Any, run_result: Any
-    ) -> float | bool | Awaitable[float | bool]: ...
+    ) -> float | bool | JudgeVerdict | Awaitable[float | bool | JudgeVerdict]: ...
 
 
 class ExactMatchEvaluator:
@@ -72,6 +78,10 @@ class CallableEvaluator:
         return float(value)
 
 
+class EvaluationGateError(RuntimeError):
+    """The evaluation report did not meet a required quality gate."""
+
+
 @dataclass(slots=True)
 class EvaluationReport:
     results: list[EvaluationResult]
@@ -88,6 +98,21 @@ class EvaluationReport:
         metrics["cases"] = float(len(self.results))
         metrics["pass_rate"] = sum(r.passed for r in self.results) / len(self.results)
         return metrics
+
+    def require(self, *, min_pass_rate: float = 1.0) -> None:
+        """Fail CI on empty reports, execution errors, or a low pass rate."""
+        if type(min_pass_rate) not in (int, float) or not 0.0 <= min_pass_rate <= 1.0:
+            raise ValueError("min_pass_rate must be between 0 and 1")
+        if not self.results:
+            raise EvaluationGateError("No evaluation cases ran")
+        errors = sum(result.error is not None for result in self.results)
+        if errors:
+            raise EvaluationGateError(f"{errors}/{len(self.results)} evaluation cases had errors")
+        rate = sum(result.passed for result in self.results) / len(self.results)
+        if rate < min_pass_rate:
+            raise EvaluationGateError(
+                f"Evaluation pass rate {rate:.2%} is below {min_pass_rate:.2%}"
+            )
 
 
 class EvaluationScorer(Protocol):
@@ -118,21 +143,24 @@ class EvaluationRunner:
             return EvaluationResult(case.name, None, case.expected, {}, False, "Awaiting approval")
         actual = result.final_output
         scores = {}
+        judgments = {}
         errors = []
         for evaluator in self.evaluators:
             try:
                 score = evaluator.evaluate(case, actual, result)
                 if inspect.isawaitable(score):
                     score = await score
-                numeric = float(score)
+                numeric = score.score if isinstance(score, JudgeVerdict) else float(score)
                 if not 0.0 <= numeric <= 1.0:
                     raise ValueError("score outside [0, 1]")
                 scores[evaluator.name] = numeric
+                if isinstance(score, JudgeVerdict):
+                    judgments[evaluator.name] = score
             except Exception as exc:
                 errors.append(f"{evaluator.name}: {type(exc).__name__}: {exc}")
         passed = not errors and all(score >= self.threshold for score in scores.values())
         return EvaluationResult(
-            case.name, actual, case.expected, scores, passed, "; ".join(errors) or None
+            case.name, actual, case.expected, scores, passed, "; ".join(errors) or None, judgments
         )
 
     async def run(

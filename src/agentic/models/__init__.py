@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
-from ..agent import Model, ModelResponse, ModelRouter, ScriptedModel
+from ..agent import Message, Model, ModelResponse, ModelRouter, ModelTextDelta, ScriptedModel
 from ..contracts import Registry
 from ..util import _alias_modules
 from .http import ChatCompletionsHTTPModel
@@ -40,7 +40,15 @@ class ModelTracing(Enum):
 
 
 class StreamingModel(Model, Protocol):
-    def stream(self, messages, tools=(), *, system=None): ...
+    """Yield text deltas followed by exactly one complete response per model turn."""
+
+    def stream(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[dict[str, Any]] = (),
+        *,
+        system: str | None = None,
+    ) -> AsyncIterator[ModelTextDelta | ModelResponse]: ...
 
 
 class ModelResolver(Protocol):

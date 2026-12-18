@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
+    from .context_budget import ContextBudget
+    from .governance import TokenBudget
     from .result import OutputCodec
 
-from .tools import RunContext, Tool, ToolProvider, ToolRegistry, ToolSource
+from .tools import FunctionTool, RunContext, Tool, ToolProvider, ToolRegistry, ToolSource
 
 
 @dataclass(slots=True)
@@ -70,6 +72,35 @@ class Agent:
         self.handoffs.append(Handoff(a, description))
         return self
 
+    def as_tool(
+        self,
+        name: str | None = None,
+        description: str = "",
+        *,
+        max_turns: int = 4,
+        max_depth: int = 3,
+        token_budget: TokenBudget | None = None,
+        context_budget: ContextBudget | None = None,
+        context_factory: Callable[[], Any] | None = None,
+        needs_approval: bool | Callable[..., Any] = False,
+        permissions: Iterable[str] = (),
+    ) -> FunctionTool:
+        """Delegate an explicit task to this agent without handing over the caller's run."""
+        from .subagents import make_subagent_tool
+
+        return make_subagent_tool(
+            self,
+            name if name is not None else self.name,
+            description,
+            max_turns=max_turns,
+            max_depth=max_depth,
+            token_budget=token_budget,
+            context_budget=context_budget,
+            context_factory=context_factory,
+            needs_approval=needs_approval,
+            permissions=permissions,
+        )
+
 
 @dataclass(slots=True)
 class Message:
@@ -92,6 +123,7 @@ class ModelUsage:
     requests: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    reported_tokens: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)
 
     @property
     def total_tokens(self):
@@ -106,6 +138,13 @@ class ModelResponse:
     raw: Any = None
     finish_reason: str | None = None
     handoff: str | None = None
+    response_id: str | None = None
+    response_model: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ModelTextDelta:
+    text: str
 
 
 @dataclass(slots=True)

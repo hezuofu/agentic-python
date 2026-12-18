@@ -140,6 +140,21 @@ def test_http_model_env_options_and_alias(monkeypatch):
     assert asyncio.run(model.close()) is None
 
 
+def test_http_model_from_env_treats_blank_optional_values_as_unset(monkeypatch):
+    for key, value in {
+        "BASE_URL": "http://localhost",
+        "MODEL": "test",
+        "API_KEY": "test",
+        "TIMEOUT": " ",
+        "TEMPERATURE": "",
+        "MAX_TOKENS": " ",
+    }.items():
+        monkeypatch.setenv(f"TEST_{key}", value)
+    model = ChatCompletionsHTTPModel.from_env(prefix="TEST_")
+    assert model.timeout == 120
+    assert model.temperature is None and model.max_tokens is None
+
+
 def test_http_model_runs_real_function_tool_end_to_end():
     server = _server()
     original_response = _Handler.response

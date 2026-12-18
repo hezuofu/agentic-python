@@ -13,6 +13,7 @@ from referencing.exceptions import Unresolvable
 
 from ..contracts import NamedRegistry
 from ..tools import FunctionTool
+from .http import MCPRemoteToolError, streamable_http_mcp_client
 
 
 @dataclass(slots=True)
@@ -123,4 +124,11 @@ class MCPRegistry(NamedRegistry[MCPTool]):
         return await tool.call(arguments)
 
 
-__all__ = ["MCPTool", "MCPClient", "MCPRegistry", "MCPToolProvider"]
+__all__ = [
+    "MCPTool",
+    "MCPClient",
+    "MCPRegistry",
+    "MCPRemoteToolError",
+    "MCPToolProvider",
+    "streamable_http_mcp_client",
+]
