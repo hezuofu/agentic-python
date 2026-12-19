@@ -14,6 +14,7 @@ httpx = pytest.importorskip("httpx")
 def workspace(tmp_path):
     from api.main import create_app
     from api.services.artifacts import ArtifactStore
+    from api.services.task_store import SQLiteTaskStore
     from api.services.workspace import WorkspaceStore
 
     calls = []
@@ -39,13 +40,14 @@ def workspace(tmp_path):
         "other": TenantPrincipal("tenant", "other", grants, True),
     }
 
-    def app():
+    def app(*, persistent_tasks=False):
         return create_app(
             lambda: AgentRuntime(Agent("chat", model=Model(), tools=[record])),
             authenticate=auth.get,
             checkpoint_store=SQLiteRunCheckpointStore(tmp_path / "runs.db", revision="test"),
             workspace_store=WorkspaceStore(tmp_path / "workspace.db"),
             artifact_store=ArtifactStore(tmp_path / "artifacts.db"),
+            task_store=SQLiteTaskStore(tmp_path / "tasks.db") if persistent_tasks else None,
         )
 
     return app, calls
@@ -199,3 +201,118 @@ async def test_steer_or_stop_active_background_run(stop):
         status = "cancelled" if stop else "completed"
         result = (await task_state(http, f"/v1/tasks/{key}", status))["result"]
         assert result["code" if stop else "output"] == ("run_stopped" if stop else "updated")
+
+
+async def test_task_dashboard_restores_paused_and_completed_tasks(workspace):
+    make_app, calls = workspace
+    app = make_app(persistent_tasks=True)
+    async with app.router.lifespan_context(app), client(app) as http:
+        job = (await http.post("/v1/tasks", json={"input": "approve"})).json()
+        key = job["run_id"]
+        path = f"/v1/tasks/{key}"
+        paused = await task_state(http, path, "paused")
+    app = make_app(persistent_tasks=True)
+    async with app.router.lifespan_context(app), client(app) as http, client(app, "other") as other:
+        assert (await other.get(path)).status_code == 404
+        assert (await other.get("/v1/tasks")).json() == []
+        assert (await http.get(path)).json() == paused
+        approval = f"/v1/runs/{key}/approval"
+        detail = (await http.get(approval)).json()
+        response = await http.post(
+            approval, json={"request_id": detail["request_id"], "approved": True}
+        )
+        assert response.status_code == 200
+        completed = (await http.get(path)).json()
+        assert completed["status"] == "completed"
+        assert completed["revision"] > paused["revision"]
+    app = make_app(persistent_tasks=True)
+    async with app.router.lifespan_context(app), client(app) as http:
+        assert (await http.get(path)).json() == completed
+        assert calls == ["recorded"]
+
+
+async def test_restart_marks_unsettled_task_interrupted(tmp_path):
+    from api.schemas.tasks import TaskView
+    from api.services.jobs import JobQueue
+    from api.services.task_store import SQLiteTaskStore
+
+    store = SQLiteTaskStore(tmp_path / "tasks.db")
+    key = "1" * 32
+    store.save(("tenant", "owner"), TaskView(run_id=key, status="running", revision=3, result=None))
+    queue = JobQueue(1, store)
+
+    async def checkpoint_status(job):
+        return "running"
+
+    await queue.restore(checkpoint_status)
+    principal = TenantPrincipal("tenant", "owner")
+    task = queue.get(principal, key).view()
+    assert task.status == "failed" and task.revision == 4
+    assert task.result.code == "task_interrupted"
+    assert store.load()[0][1] == task
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_continue_step_branch_without_adding_user_message(workspace, stream):
+    make_app, _ = workspace
+    async with client(make_app()) as http:
+        key = await create_session(http)
+        result = (await http.post("/v1/chat", json={"input": "first", "session_id": key})).json()
+        step = f"/v1/sessions/{key}/runs/{result['run_id']}/steps/0/branch"
+        branch = (await http.post(step, json={"title": "Continue here"})).json()["id"]
+        body = {"mode": "continue", "session_id": branch}
+        assert (await http.post("/v1/chat", json={**body, "input": "extra"})).status_code == 422
+        response = await http.post("/v1/chat/stream" if stream else "/v1/chat", json=body)
+        assert response.status_code == 200
+        assert "echo: first" in response.text
+        history = (await http.get(f"/v1/sessions/{branch}")).json()["history"]
+        assert [message["content"] for message in history] == ["first", "echo: first"]
+        assert (await http.post("/v1/chat", json=body)).json()["code"] == "continuation_unavailable"
+
+
+async def test_owner_can_cancel_task_while_reviewer_resumes(tmp_path):
+    from api.main import create_app
+
+    started, release = asyncio.Event(), asyncio.Event()
+
+    @function_tool(needs_approval=True)
+    def record() -> str:
+        return "done"
+
+    class Model:
+        async def generate(self, messages, tools, *, system):
+            if messages[-1].role != "tool":
+                return ModelResponse(tool_calls=[ToolCall("record", {}, "call")])
+            started.set()
+            await release.wait()
+            return ModelResponse(text="done")
+
+    grants = {"chat": frozenset({"record"})}
+    principals = {
+        "owner": TenantPrincipal("team", "owner", grants),
+        "reviewer": TenantPrincipal("team", "reviewer", grants, True),
+    }
+    app = create_app(
+        lambda: AgentRuntime(Agent("chat", model=Model(), tools=[record])),
+        authenticate=principals.get,
+        checkpoint_store=SQLiteRunCheckpointStore(tmp_path / "runs.db", revision="test"),
+    )
+    async with client(app) as http, client(app, "reviewer") as reviewer:
+        task = (await http.post("/v1/tasks", json={"input": "start"})).json()
+        run_id = task["run_id"]
+        path = f"/v1/tasks/{run_id}"
+        await task_state(http, path, "paused")
+        resumed = asyncio.create_task(
+            reviewer.post(
+                f"/v1/runs/{run_id}/approval", json={"request_id": "call", "approved": True}
+            )
+        )
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            assert (await reviewer.post(f"{path}/cancel")).status_code == 404
+            assert (await http.post(f"{path}/cancel")).status_code == 202
+        finally:
+            release.set()
+            response = await resumed
+        assert response.json()["code"] == "run_stopped"
+        await task_state(http, path, "cancelled")

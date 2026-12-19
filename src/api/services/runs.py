@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from typing import Any
 
 from anyio import CancelScope, create_task_group, current_time, fail_after
@@ -17,7 +17,7 @@ from agentic import (
     RunResult,
 )
 from agentic.agent import Message
-from agentic.checkpoints import SQLiteRunCheckpointStore
+from agentic.checkpoints import RunCheckpointError, SQLiteRunCheckpointStore
 from agentic.memory.session import InMemorySession, await_session_mutation
 from agentic.result import JsonOutput
 from agentic.tenancy import TenantPrincipal, TenantSession, tenant_scope
@@ -25,12 +25,14 @@ from agentic.tracing.cost import TokenRates
 from api.errors import _approval_response, _ApprovalUnsupported, _error
 from api.limits import ChatLimits
 from api.schemas.chat import ChatError, ChatRequest, ChatResult
+from api.schemas.events import RunEvent
 from api.schemas.planning import Plan
 from api.schemas.runs import ApprovalSubmission, ApprovalView
 from api.services.activity import ActivityMetrics, project_event
 from api.services.artifacts import ArtifactStore
 from api.services.jobs import Job, JobQueue
 from api.services.run_controls import RunControls
+from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceError, WorkspaceStore
 
 
@@ -107,16 +109,18 @@ class RunService:
         token_rates: Mapping[tuple[str, str], TokenRates] | None,
         workspace_store: WorkspaceStore | None,
         artifact_store: ArtifactStore | None,
+        task_store: SQLiteTaskStore | None = None,
     ) -> None:
         self.factory = factory
         self.tenant_runtime_factory = tenant_runtime_factory
         self.tenant_agent = tenant_agent
         self.limits = limits
         self.checkpoint_store = checkpoint_store
+        self.checkpoint_agents = dict(checkpoint_agents or {})
         self.checkpoint_options: dict[str, Any] = (
             {
                 "checkpoint_store": checkpoint_store,
-                "checkpoint_agents": dict(checkpoint_agents or {}),
+                "checkpoint_agents": self.checkpoint_agents,
             }
             if checkpoint_store is not None
             else {}
@@ -125,7 +129,17 @@ class RunService:
         self.workspace_store = workspace_store
         self.artifact_store = artifact_store
         self.controls = RunControls()
-        self.jobs = JobQueue(min(8, limits.max_in_flight))
+        self.jobs = JobQueue(min(8, limits.max_in_flight), task_store)
+
+    async def task_checkpoint_status(self, job: Job) -> str | None:
+        if self.checkpoint_store is None:
+            return None
+        principal = TenantPrincipal(*job.owner, {self.tenant_agent: frozenset()})
+        try:
+            with tenant_scope(principal):
+                return await self.checkpoint_store.get_status(job.id, root_agent=self.tenant_agent)
+        except RunCheckpointError:
+            return None
 
     def run_options(
         self, activity: bool, *, planning: bool = False
@@ -141,15 +155,20 @@ class RunService:
     @asynccontextmanager
     async def resume_job(
         self, job: Job | None, principal: TenantPrincipal | None
-    ) -> AsyncIterator[None]:
+    ) -> AsyncIterator[dict[str, Any]]:
         if job is None:
-            yield
+            yield {}
             return
         assert self.checkpoint_store is not None and principal is not None
+        self.jobs.ensure_capacity()
         job.start_resume()
         try:
-            yield
+            owner = TenantPrincipal(*job.owner, {self.tenant_agent: frozenset()})
+            with self.controls.attach(owner, job.id) as options:
+                job.cancel_resume = options["run_control"].stop
+                yield dict(options)
         finally:
+            job.cancel_resume = None
             if job.status == "running":
                 with CancelScope(shield=True), tenant_scope(principal):
                     status = await self.checkpoint_store.get_status(
@@ -181,7 +200,7 @@ class RunService:
                 runtime = self.tenant_runtime_factory(principal)
             try:
                 if principal is not None and runtime.agent.name != self.tenant_agent:
-                    raise ValueError("Runtime self.factory returned the wrong entry agent")
+                    raise ValueError("Runtime factory returned the wrong entry agent")
                 yield runtime
             finally:
                 with CancelScope(shield=True):
@@ -196,6 +215,7 @@ class RunService:
         *,
         planning: bool = False,
         resuming: bool = False,
+        continuing: bool = False,
     ) -> AsyncIterator[tuple[dict[str, Any], Callable[[RunResult], Awaitable[None]] | None]]:
         workspace = self.workspace_store
         binding = None
@@ -223,6 +243,12 @@ class RunService:
                     )
                 )
             session_options: dict[str, Any] = {}
+            if continuing:
+                session_options["continuation_agent"] = await asyncio.to_thread(
+                    workspace.continuation_agent,
+                    principal,
+                    key,
+                )
             if not planning:
 
                 async def save_step(turn: int, agent: str, history: list[Message]) -> None:
@@ -239,7 +265,7 @@ class RunService:
 
             async def finish(result: RunResult) -> None:
                 if result.state is None:
-                    raise RuntimeError("Managed self.conversation requires run state")
+                    raise RuntimeError("Managed conversation requires run state")
                 await await_session_mutation(
                     asyncio.to_thread(
                         workspace.commit,
@@ -251,8 +277,17 @@ class RunService:
                     )
                 )
 
-            # A managed self.conversation commits atomically at a completed run boundary.
+            # A managed conversation commits at a completed run boundary.
             yield session_options, finish
+
+    def bind_continuation(self, runtime: AgentRuntime, options: dict[str, Any]) -> None:
+        name = options.pop("continuation_agent", None)
+        if name is None:
+            return
+        agent = runtime.agent if runtime.agent.name == name else self.checkpoint_agents.get(name)
+        if agent is None or agent.name != name:
+            raise WorkspaceError("continuation_agent_unavailable", 409)
+        options["initial_agent"] = agent
 
     async def execute_chat(
         self,
@@ -265,12 +300,19 @@ class RunService:
             planning = body.mode == "plan_only"
             with fail_after(self.limits.run_timeout):
                 async with (
-                    self.conversation(principal, body.session_id, run_id, planning=planning) as (
+                    self.conversation(
+                        principal,
+                        body.session_id,
+                        run_id,
+                        planning=planning,
+                        continuing=body.mode == "continue",
+                    ) as (
                         session_options,
                         finish,
                     ),
                     self.open_runtime(principal) as runtime,
                 ):
+                    self.bind_continuation(runtime, session_options)
                     metrics, options = self.run_options(events == "activity", planning=planning)
                     with self.controls.attach(principal, run_id) as control_options:
                         result = await runtime.run(
@@ -292,35 +334,48 @@ class RunService:
 
     def stream_run(
         self,
-        input: str | ApprovalDecision,
+        input: str | ApprovalDecision | None,
         run_id: str,
         principal: TenantPrincipal | None,
         *,
         activity: bool,
         session_id: str | None = None,
         planning: bool = False,
+        continuing: bool = False,
         job: Job | None = None,
     ) -> StreamingResponse:
         async def events() -> AsyncGenerator[str, None]:
             deadline = current_time() + self.limits.run_timeout
             try:
-                async with (
-                    self.resume_job(job, principal),
-                    self.conversation(
-                        principal,
-                        session_id,
-                        run_id,
-                        planning=planning,
-                        resuming=isinstance(input, ApprovalDecision),
-                    ) as (session_options, finish),
-                    self.open_runtime(principal) as runtime,
-                ):
+                async with AsyncExitStack() as stack:
+                    with fail_after(deadline - current_time()):
+                        resume_options = await stack.enter_async_context(
+                            self.resume_job(job, principal)
+                        )
+                        session_options, finish = await stack.enter_async_context(
+                            self.conversation(
+                                principal,
+                                session_id,
+                                run_id,
+                                planning=planning,
+                                continuing=continuing,
+                                resuming=isinstance(input, ApprovalDecision),
+                            )
+                        )
+                        runtime = await stack.enter_async_context(self.open_runtime(principal))
+                    self.bind_continuation(runtime, session_options)
                     metrics, options = self.run_options(activity, planning=planning)
-                    with self.controls.attach(principal, run_id) as control_options:
+                    with (
+                        nullcontext(resume_options)
+                        if job is not None
+                        else self.controls.attach(principal, run_id)
+                    ) as control_options:
                         run = runtime.run_streamed(
                             input, run_id=run_id, **(options | session_options | control_options)
                         )
                         try:
+                            if activity and not isinstance(input, ApprovalDecision):
+                                yield _frame("run_started", RunEvent(run_id=run_id))
                             stream = run.stream_events()
                             while True:
                                 try:
@@ -354,7 +409,9 @@ class RunService:
                 _, error = _error(exc, run_id)
                 yield _frame("error", error)
 
-        return _SSE(events())
+        response = _SSE(events())
+        response.headers["X-Run-ID"] = run_id
+        return response
 
     async def review(
         self,
@@ -394,7 +451,7 @@ class RunService:
                 if stream:
                     return self.stream_run(decision, run_id, principal, activity=True, job=job)
                 async with (
-                    self.resume_job(job, principal),
+                    self.resume_job(job, principal) as resume_options,
                     self.conversation(principal, None, run_id, resuming=True) as (
                         session_opts,
                         finish,
@@ -402,7 +459,11 @@ class RunService:
                     self.open_runtime(principal) as runtime,
                 ):
                     metrics, options = self.run_options(activity)
-                    with self.controls.attach(principal, run_id) as control_options:
+                    with (
+                        nullcontext(resume_options)
+                        if job is not None
+                        else self.controls.attach(principal, run_id)
+                    ) as control_options:
                         result = await runtime.run(
                             decision, run_id=run_id, **(options | session_opts | control_options)
                         )

@@ -55,6 +55,9 @@ class WorkspaceStore:
                 session_id TEXT NOT NULL REFERENCES workspace_sessions(id) ON DELETE CASCADE,
                 run_id TEXT NOT NULL, turn INTEGER NOT NULL, agent TEXT NOT NULL,
                 history TEXT NOT NULL, PRIMARY KEY(session_id, run_id, turn))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS workspace_step_branches (
+                session_id TEXT PRIMARY KEY REFERENCES workspace_sessions(id) ON DELETE CASCADE,
+                agent TEXT NOT NULL)""")
             yield db
 
     def bind_run(self, principal: TenantPrincipal, run_id: str, key: str, version: int) -> None:
@@ -237,12 +240,27 @@ class WorkspaceStore:
         with self._db() as db:
             session = self._session(db, principal, key)
             row = db.execute(
-                "SELECT history FROM workspace_steps WHERE session_id=? AND run_id=? AND turn=?",
+                "SELECT history, agent FROM workspace_steps "
+                "WHERE session_id=? AND run_id=? AND turn=?",
                 (key, run_id, turn),
             ).fetchone()
             if row is None:
                 raise WorkspaceError("step_not_found", 404)
-            return self._create_session(db, session["project_id"], title, row["history"])
+            branch = self._create_session(db, session["project_id"], title, row["history"])
+            db.execute(
+                "INSERT INTO workspace_step_branches VALUES (?, ?)", (branch.id, row["agent"])
+            )
+            return branch
+
+    def continuation_agent(self, principal: TenantPrincipal, key: str) -> str:
+        with self._db() as db:
+            session = self._session(db, principal, key)
+            row = db.execute(
+                "SELECT agent FROM workspace_step_branches WHERE session_id=?", (key,)
+            ).fetchone()
+            if row is None or session["version"] != 0:
+                raise WorkspaceError("continuation_unavailable", 409)
+            return str(row["agent"])
 
     def delete(self, principal: TenantPrincipal, key: str) -> None:
         with self._db() as db:

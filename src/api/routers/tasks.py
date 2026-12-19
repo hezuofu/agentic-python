@@ -65,6 +65,9 @@ def router_for(service: RunService, identity: PrincipalDependency) -> APIRouter:
         principal: Annotated[TenantPrincipal, Depends(identity)],
     ) -> Response:
         job = jobs.get(principal, run_id)
+        if job.cancel_resume is not None:
+            job.cancel_resume()
+            return Response(status_code=202)
         if job.status == "paused" and checkpoint_store is not None:
             try:
                 with tenant_scope(principal):

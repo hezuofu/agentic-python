@@ -4,7 +4,7 @@
 
 - `src/agentic/` contains the provider-neutral Python agent framework. Keep framework logic here rather than in the API package.
 - `src/api/` is the sibling FastAPI package. Wire services in `main.py`, share authentication in `dependencies.py`, declare endpoints in `routers/`, define Pydantic request and response models in `schemas/`, and keep runtime coordination and persistence in `services/`.
-- `tests/` covers the runtime and loopback protocols. `integration_tests/` covers external services. `docs/` and `examples/` contain the site sources and runnable samples. `frontend/` is a placeholder.
+- `tests/` covers the runtime and loopback protocols. `integration_tests/` covers external services. `docs/` and `examples/` contain the site sources and runnable samples. `frontend/` is the independent React, TypeScript, and Vite workspace.
 
 ## Development Commands
 
@@ -15,6 +15,7 @@ Python 3.10 or newer is required. Run these commands from the repository root:
 - `uv run --locked --no-dev --group docs mkdocs build --strict` builds the documentation.
 - `uv build` builds the wheel and source distribution using Hatchling.
 - `pip install -e ".[api]"` installs the HTTP service. With `.env` configured, `python -m uvicorn api.main:create_app --factory --env-file .env` starts it on loopback.
+- In `frontend/`, run `npm ci`, `npm run lint`, `npm run format:check`, and `npm run build`. With Chromium installed through Playwright, `npm test` exercises the built client against a loopback FastAPI service.
 
 ## Coding Style
 

@@ -2,6 +2,7 @@
 
 - `src/agentic`: agent framework, imported as `agentic`.
 - `src/api`: optional FastAPI service for JSON and SSE chat.
+- `frontend`: React and TypeScript workspace for the local FastAPI service.
 
 See the [documentation quickstart](docs/index.md) for runnable examples, or
 build the site with `uv run --locked --no-dev --group docs mkdocs build --strict`.
@@ -9,7 +10,7 @@ build the site with `uv run --locked --no-dev --group docs mkdocs build --strict
 ## Run the HTTP Service
 
 For authenticated conversations, plans, background tasks, and artifact previews,
-see the [local workspace API](docs/http.md#local-workspace-api).
+see the [local web workspace](docs/http.md#local-web-workspace).
 
 Install with `pip install -e ".[api]"`. Configure the Chat Completions endpoint,
 model and key in `.env` using `.env.example` as a reference, then run:

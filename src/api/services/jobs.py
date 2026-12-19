@@ -9,6 +9,7 @@ from agentic.tenancy import TenantPrincipal
 from api.schemas.chat import ChatError
 from api.schemas.tasks import JobResult, JobStatus, TaskView
 
+from .task_store import SQLiteTaskStore
 from .workspace import WorkspaceError
 
 
@@ -21,8 +22,15 @@ class Job:
     result: JobResult | None = None
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None
+    cancel_resume: Callable[[], None] | None = None
+    persist: Callable[[tuple[str, str], TaskView], None] | None = None
 
     def update(self, status: JobStatus, result: JobResult | None = None) -> None:
+        if self.persist is not None:
+            self.persist(
+                self.owner,
+                TaskView(run_id=self.id, status=status, revision=self.revision + 1, result=result),
+            )
         self.status, self.result = status, result
         self.revision += 1
         self.changed.set()
@@ -42,10 +50,36 @@ class Job:
 class JobQueue:
     """Bounded background runs owned by one HTTP application."""
 
-    def __init__(self, capacity: int) -> None:
+    def __init__(self, capacity: int, store: SQLiteTaskStore | None = None) -> None:
         self.capacity = capacity
+        self.store = store
         self.jobs: dict[str, Job] = {}
         self.closed = False
+
+    async def restore(self, checkpoint_status: Callable[[Job], Awaitable[str | None]]) -> None:
+        if self.store is None:
+            return
+        for owner, view in self.store.load():
+            job = Job(
+                view.run_id, owner, view.status, view.revision, view.result, persist=self.store.save
+            )
+            if job.status in ("queued", "running", "paused"):
+                status = await checkpoint_status(job)
+                if status == "paused":
+                    if job.status != "paused":
+                        job.update("paused", ChatError(code="approval_required", run_id=job.id))
+                elif status == "cancelled":
+                    job.update("cancelled")
+                else:
+                    job.update("failed", ChatError(code="task_interrupted", run_id=job.id))
+            self.jobs[job.id] = job
+
+    def ensure_capacity(self) -> None:
+        active = sum(
+            job.task is not None or job.cancel_resume is not None for job in self.jobs.values()
+        )
+        if self.closed or active >= self.capacity:
+            raise WorkspaceError("task_capacity", 503)
 
     @staticmethod
     def _owner(principal: TenantPrincipal) -> tuple[str, str]:
@@ -74,8 +108,7 @@ class JobQueue:
         principal: TenantPrincipal,
         run: Callable[[str], Awaitable[tuple[JobStatus, JobResult]]],
     ) -> Job:
-        if self.closed or sum(job.task is not None for job in self.jobs.values()) >= self.capacity:
-            raise WorkspaceError("task_capacity", 503)
+        self.ensure_capacity()
         if len(self.jobs) >= 128:
             old = next(
                 (
@@ -87,12 +120,17 @@ class JobQueue:
             )
             if old is None:
                 raise WorkspaceError("task_capacity", 503)
+            if self.store is not None:
+                self.store.delete(old.id)
             del self.jobs[old.id]
         job = Job(uuid4().hex, self._owner(principal))
+        if self.store is not None:
+            job.persist = self.store.save
+            job.persist(job.owner, job.view())
 
         async def execute() -> None:
-            job.update("running")
             try:
+                job.update("running")
                 status, result = await run(job.id)
                 job.update(status, result)
             except asyncio.CancelledError:

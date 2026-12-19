@@ -27,6 +27,7 @@ from api.routers.artifacts import artifact_router
 from api.routers.workspace import workspace_router
 from api.services.artifacts import ArtifactStore
 from api.services.runs import RunService
+from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceStore
 
 
@@ -70,6 +71,7 @@ def create_app(
     token_rates: Mapping[tuple[str, str], TokenRates] | None = None,
     workspace_store: WorkspaceStore | None = None,
     artifact_store: ArtifactStore | None = None,
+    task_store: SQLiteTaskStore | None = None,
 ) -> FastAPI:
     """Wire the HTTP service. The runtime factory must create a fresh runtime per run."""
     if authenticate is None and tenant_runtime_factory is not None:
@@ -80,6 +82,8 @@ def create_app(
         raise ValueError("Workspace routes require authentication")
     if artifact_store is not None and authenticate is None:
         raise ValueError("Artifact routes require authentication")
+    if task_store is not None and authenticate is None:
+        raise ValueError("Task storage requires authentication")
     if checkpoint_agents is not None and checkpoint_store is None:
         raise ValueError("Checkpoint agents require a checkpoint store")
     if tenant_runtime_factory is not None and runtime_factory is not None:
@@ -100,10 +104,12 @@ def create_app(
         token_rates=token_rates,
         workspace_store=workspace_store,
         artifact_store=artifact_store,
+        task_store=task_store,
     )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        await service.jobs.restore(service.task_checkpoint_status)
         try:
             yield
         finally:

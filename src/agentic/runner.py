@@ -401,6 +401,7 @@ class Runner:
         plan_only: bool = False,
         run_control: RunControl | None = None,
         step_observer: Callable[[int, str, list[Message]], Awaitable[None]] | None = None,
+        initial_agent: Agent | None = None,
         _stream_emit: Callable[[StreamEvent], Awaitable[None]] | None = None,
         _account_parent_usage: Callable[[Any], None] | None = None,
         **kwargs: Any,
@@ -419,6 +420,8 @@ class Runner:
         assert state is not None
         if plan_only and state.paused:
             raise ValueError("Planning cannot resume a tool approval")
+        if initial_agent is not None and (input is not None or state.turn or state.paused):
+            raise ValueError("A continuation agent requires a new run over saved history")
         if state.done:
             raise ValueError("cannot resume a completed run")
         if state.run_id is None:
@@ -428,7 +431,7 @@ class Runner:
         current = (
             state.pending_approvals[0]["agent"]
             if state.paused and state.pending_approvals
-            else agent
+            else initial_agent or agent
         )
         _check_agent(current.name)
         if _stream_emit is not None:
@@ -498,6 +501,8 @@ class Runner:
         )
 
         if state.paused:
+            if run_control is not None:
+                run_control.check()
             if not state.pending_approvals:
                 raise ValueError("paused state has no pending approval")
             decision = input if isinstance(input, ApprovalDecision) else None
@@ -527,11 +532,16 @@ class Runner:
             if state.paused:
                 return result_factory("", current, items, dict(state.usage), state)
         else:
-            for policy in policies:
-                await policy.check_input(context, current, input)
-            await guardrail_evaluator(current.input_guardrails, context, current, input)
             if not messages and session is not None:
                 messages = list(await session.get_items())
+            guard_input = input
+            if initial_agent is not None:
+                guard_input = next(
+                    (item.content for item in reversed(messages) if item.role == "user"), None
+                )
+            for policy in policies:
+                await policy.check_input(context, current, guard_input)
+            await guardrail_evaluator(current.input_guardrails, context, current, guard_input)
             if prepare_history is not None and state.turn == 0:
                 messages = await prepare_history(messages, input)
             if input is not None:
@@ -539,7 +549,7 @@ class Runner:
                 messages.append(user_message)
                 if session is not None:
                     await session.add_items([user_message])
-            state.input = input if input is not None else state.input
+            state.input = guard_input if guard_input is not None else state.input
             state.history = messages
             await audit.record("run.started", run_id, agent=current.name)
 
@@ -665,12 +675,6 @@ class Runner:
                             retry_policy, generate, model_messages, schemas, system=system
                         )
                     account_usage(response.usage)
-                    if run_control is not None:
-                        run_control.check()
-                        if run_control.pending:
-                            continue
-                    if plan_only and (response.tool_calls or response.handoff):
-                        raise OutputValidationError("Planning cannot invoke tools or hand off")
                     if model_turn_observer is not None:
                         assert context_attributes is not None
                         if isinstance(context_budget, ContextBudget):
@@ -683,6 +687,12 @@ class Runner:
                                 "agentic.context.input_limit": context_budget.input_limit,
                             }
                         model_turn_observer(active_model, response, context_attributes)
+                    if run_control is not None:
+                        run_control.check()
+                        if run_control.pending:
+                            continue
+                    if plan_only and (response.tool_calls or response.handoff):
+                        raise OutputValidationError("Planning cannot invoke tools or hand off")
                     await audit.record(
                         "model.response",
                         run_id,

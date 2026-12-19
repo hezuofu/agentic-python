@@ -126,6 +126,13 @@ for a budget indicator. JSON chat and approval responses support the same
 `?events=activity` opt-in for context. To expose cost estimates, pass
 `token_rates` to `create_app`, keyed by `(provider_name, model)` with `TokenRates`
 values. The estimate covers observed model turns in the current HTTP invocation.
+If an observed turn lacks a matching price or usage, the field is omitted.
+Separate summary calls, nested subagent calls, and failed provider attempts
+are outside this estimate.
+
+New chat streams return `X-Run-ID` in the HTTP headers. Activity streams also
+emit `run_started` once the run can accept control requests. Use that event's
+`run_id` for steering or stopping the stream.
 
 ## Local Workspace API
 
@@ -146,7 +153,7 @@ storage services. JSON request and response contracts appear in `/openapi.json`.
 | --- | --- |
 | Projects and sessions | `GET/POST /v1/projects` and `GET/POST /v1/projects/{project_id}/sessions`. Pass `session_id` to either chat endpoint. |
 | History and branching | `GET/DELETE /v1/sessions/{id}`, `GET /v1/sessions/{id}/versions`, and `POST /v1/sessions/{id}/branch` with `title` and `version`. |
-| Step checkpoints | `GET /v1/sessions/{id}/runs/{run_id}/steps` and `POST .../steps/{turn}/branch` with `title`. Send a chat to the returned session to continue. |
+| Step checkpoints | `GET /v1/sessions/{id}/runs/{run_id}/steps` and `POST .../steps/{turn}/branch` with `title`. Submit `mode: "continue"` and the new `session_id` to either chat endpoint to continue from that step. |
 | Plan and execute | Submit `mode: "plan_only"` to receive `output.steps`. Edit the steps and submit them as `plan.steps` in execute mode. Planning skips tool discovery and does not commit session history. |
 | Steering and stop | `POST /v1/runs/{id}/steer` with `input`, or `POST /v1/runs/{id}/stop`. Steering and stop take effect at safe execution boundaries. |
 | Background tasks | `POST /v1/tasks` accepts a chat request. `GET /v1/tasks/{id}?after={revision}` waits for a change. Use `GET /v1/tasks` to list tasks and `POST /v1/tasks/{id}/cancel` to cancel a queued, running, or paused task. Resolve paused tasks through the run approval endpoints. |
@@ -155,13 +162,38 @@ storage services. JSON request and response contracts appear in `/openapi.json`.
 Managed sessions and artifacts are scoped to a tenant and subject. For a managed
 run, the same subject needs the approval grant to resume and commit the turn. If
 the session version changed while approval was pending, resume returns `409
-session_conflict`. A branch copies the stored message history. External tool
-effects and in-memory runtime state remain outside the branch operation.
+session_conflict`. A step branch copies model-turn history and records the active
+agent. Direct continuation starts a new run from that history before the branch
+has a completed turn. Register handoff agents in `checkpoint_agents` so they can
+resume. External tool effects and ephemeral runtime state remain outside the
+branch operation.
 
-The local task registry and active steering handles live in the server process.
-Run one worker for this example. SQLite conversation, step, artifact, and paused
-approval data persist across restarts. Paused approvals can resume through their
-run URLs after restart.
-If an observed turn lacks a matching price or usage, the field is omitted.
-Separate summary calls, nested subagent calls, and failed provider attempts
-are outside this estimate.
+The example configures `SQLiteTaskStore` and runs with one worker. It restores
+task revisions, terminal results, and tasks with a live approval checkpoint on
+startup. Interrupted work without a resumable approval shows `task_interrupted`
+and requires a new submission. Active steering handles live in the process.
+
+## Local Web Workspace
+
+With Node.js 22.12 or later, build the workspace from the repository root.
+
+```console
+npm --prefix ./frontend ci
+npm --prefix ./frontend run build
+```
+
+Start the authenticated example factory above, then visit `/` on port `8000`.
+Start a chat from the input field and enter `AGENTIC_WORKSPACE_TOKEN` when prompted.
+The factory serves the compiled
+client and API from the same origin. The browser keeps the workspace token in
+memory and requests it again after a reload. Model credentials stay on the server.
+
+The client supports project and session navigation, editable plans, live tool
+activity, approval decisions, task status and cancellation, checkpoint branching,
+and authenticated artifact previews. Session titles can be filtered locally.
+Context limits and estimated costs appear when the runtime returns those fields.
+The default factory has no tools. Inject an approved runtime to use tool review.
+
+For frontend development run `npm --prefix ./frontend run dev` alongside the
+example API on port `8000` and open the Vite `/workspace/` URL. Run
+`npm test` from `frontend/` after building and installing Playwright Chromium.

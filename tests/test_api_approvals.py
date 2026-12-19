@@ -187,8 +187,13 @@ async def test_activity_stream_resumes_checkpoint_with_redacted_tool_events(tmp_
             "/v1/chat/stream?events=activity", json={"input": "start"}, headers=auth("caller")
         )
         events = frames(paused)
-        assert [name for name, _ in events] == ["agent_updated", "approval_requested"]
+        assert [name for name, _ in events] == [
+            "run_started",
+            "agent_updated",
+            "approval_requested",
+        ]
         run_id = events[-1][1]["run_id"]
+        assert paused.headers["x-run-id"] == events[0][1]["run_id"] == run_id
         path = f"/v1/runs/{run_id}"
         status = await client.get(path, headers=auth("caller"))
         assert status.json() == {

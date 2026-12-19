@@ -56,6 +56,7 @@ def router_for(
             activity=events == "activity",
             session_id=body.session_id,
             planning=body.mode == "plan_only",
+            continuing=body.mode == "continue",
         )
 
     return router

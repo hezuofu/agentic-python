@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from typing_extensions import Self
 
 from .artifacts import ArtifactView
 from .planning import Plan
@@ -11,29 +12,33 @@ from .planning import Plan
 
 class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    input: str = Field(min_length=1, max_length=16_000)
+    input: str | None = Field(default=None, min_length=1, max_length=16_000)
     session_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
-    mode: Literal["execute", "plan_only"] = "execute"
+    mode: Literal["execute", "plan_only", "continue"] = "execute"
     plan: Plan | None = None
 
-    def run_input(self) -> str:
+    def run_input(self) -> str | None:
         if self.plan is None:
             return self.input
         return json.dumps({"request": self.input, "approved_plan": self.plan.model_dump()})
 
     @field_validator("input")
     @classmethod
-    def nonblank(cls, value: str) -> str:
-        if not value.strip():
+    def nonblank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
             raise ValueError("input must not be blank")
         return value
 
-    @field_validator("plan")
-    @classmethod
-    def execution_plan(cls, plan: Plan | None, info: ValidationInfo) -> Plan | None:
-        if plan is not None and info.data.get("mode") == "plan_only":
+    @model_validator(mode="after")
+    def execution_request(self) -> Self:
+        if self.mode == "continue":
+            if self.session_id is None or self.input is not None or self.plan is not None:
+                raise ValueError("Continuation requires a session ID and no input or plan")
+        elif self.input is None:
+            raise ValueError("Input is required")
+        if self.plan is not None and self.mode != "execute":
             raise ValueError("An edited plan is accepted in execute mode")
-        return plan
+        return self
 
 
 class ChatResult(BaseModel):
