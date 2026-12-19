@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 from ..contracts import TurnTracer
 from ..util import _alias_modules
 from . import setup as util
+from .cost import COST_ATTRIBUTE, COST_METRIC, CostProcessor, TokenRates
 
 if TYPE_CHECKING:
     from ..runner import RunResult
@@ -21,6 +22,8 @@ __all__ = [
     "TraceProcessor",
     "Tracer",
     "OTelProcessor",
+    "CostProcessor",
+    "TokenRates",
     "TracingConfig",
     "TracingPlugin",
     "include_task_and_turn_spans",
@@ -40,6 +43,9 @@ class TracingConfig(TypedDict, total=False):
 
     include_model_spans: bool
     """Whether to trace model calls using GenAI attributes. Defaults to False."""
+
+    include_context_manifest: bool
+    """Whether model spans include content-free request accounting. Defaults to False."""
 
 
 def include_task_and_turn_spans(config: TracingConfig | None) -> bool:
@@ -157,11 +163,11 @@ def _trace_span(tracer, name, attributes, *, redact_errors):
                 span.end(error=error)
 
 
-async def _trace_model_call(tracer, config, model, call, *args, **kwargs):
+async def _trace_model_call(tracer, config, model, call, *args, context_attributes=None, **kwargs):
     if tracer is None or not (config and config.get("include_model_spans")):
         return await call(*args, **kwargs)
 
-    attributes: dict[str, Any] = {"gen_ai.operation.name": "chat"}
+    attributes: dict[str, Any] = {"gen_ai.operation.name": "chat", **(context_attributes or {})}
     for name, key, expected in (
         ("model", "gen_ai.request.model", str),
         ("provider_name", "gen_ai.provider.name", str),
@@ -223,10 +229,11 @@ class OTelProcessor:
             tracer = otel_trace.get_tracer("agentic_framework")
         self.tracer = tracer
         self._active = {}
-        self._duration = self._tokens = None
+        self._duration = self._tokens = self._cost = None
         if meter is not None:
             self._duration = meter.create_histogram("gen_ai.client.operation.duration", unit="s")
             self._tokens = meter.create_histogram("gen_ai.client.token.usage", unit="{token}")
+            self._cost = meter.create_counter(COST_METRIC, unit="USD")
 
     def on_span_start(self, span):
         options = {}
@@ -270,6 +277,9 @@ class OTelProcessor:
                     if k in span.attributes
                 }
                 self._duration.record(elapsed, labels)
+                cost = span.attributes.get(COST_ATTRIBUTE)
+                if self._cost is not None and cost is not None:
+                    self._cost.add(cost, labels)
                 for side in ("input", "output"):
                     value = span.attributes.get(f"gen_ai.usage.{side}_tokens")
                     if value is not None:

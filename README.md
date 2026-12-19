@@ -8,6 +8,9 @@ build the site with `uv run --locked --no-dev --group docs mkdocs build --strict
 
 ## Run the HTTP Service
 
+For authenticated conversations, plans, background tasks, and artifact previews,
+see the [local workspace API](docs/http.md#local-workspace-api).
+
 Install with `pip install -e ".[api]"`. Configure the Chat Completions endpoint,
 model and key in `.env` using `.env.example` as a reference, then run:
 
@@ -110,8 +113,8 @@ app = create_app(authenticate=BearerTokens({
   tenant reviewer (`review_approvals=True`) may inspect and decide that
   tenant's approvals. Runner checks the reviewer's agent and tool grants
   against the restored run before approving execution; keep the database
-  private. Tenant sessions and approvals are shared within the tenant, not
-  private to an individual subject. The HTTP chat API does not expose approvals.
+  private. The HTTP approval endpoints are enabled with `checkpoint_store`.
+  Approvals tied to a managed workspace session are scoped to its owning subject.
 - For protected Temporal, expose only `TenantTemporalRuns` through your
   authenticated application. Configure its queue and revision server-side and
   a matching dedicated Worker with `resolve_principal(tenant_id, subject)`.

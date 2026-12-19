@@ -1,0 +1,100 @@
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Path, Response
+
+from agentic.tenancy import TenantPrincipal
+from api.dependencies import PrincipalDependency
+from api.schemas.workspace import (
+    BranchRequest,
+    ProjectView,
+    SessionHistory,
+    SessionVersion,
+    SessionView,
+    StepView,
+    TitleRequest,
+)
+
+from ..services.workspace import WorkspaceStore
+
+ResourceId = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
+
+
+def workspace_router(store: WorkspaceStore, identity: PrincipalDependency) -> APIRouter:
+    router = APIRouter(prefix="/v1")
+
+    @router.get("/projects", response_model=list[ProjectView])
+    def projects(principal: Annotated[TenantPrincipal, Depends(identity)]):
+        return store.projects(principal)
+
+    @router.post("/projects", status_code=201, response_model=ProjectView)
+    def create_project(
+        body: TitleRequest, principal: Annotated[TenantPrincipal, Depends(identity)]
+    ):
+        return store.projects(principal, body.title)
+
+    @router.get("/projects/{project_id}/sessions", response_model=list[SessionView])
+    def sessions(project_id: ResourceId, principal: Annotated[TenantPrincipal, Depends(identity)]):
+        return store.sessions(principal, project_id)
+
+    @router.post("/projects/{project_id}/sessions", status_code=201, response_model=SessionView)
+    def create_session(
+        project_id: ResourceId,
+        body: TitleRequest,
+        principal: Annotated[TenantPrincipal, Depends(identity)],
+    ):
+        return store.sessions(principal, project_id, body.title)
+
+    @router.get("/sessions/{session_id}", response_model=SessionHistory)
+    def history(session_id: ResourceId, principal: Annotated[TenantPrincipal, Depends(identity)]):
+        return store.history(principal, session_id)
+
+    @router.get("/sessions/{session_id}/versions", response_model=list[SessionVersion])
+    def versions(session_id: ResourceId, principal: Annotated[TenantPrincipal, Depends(identity)]):
+        return store.versions(principal, session_id)
+
+    @router.get("/sessions/{session_id}/versions/{version}", response_model=SessionHistory)
+    def version_history(
+        session_id: ResourceId,
+        version: Annotated[int, Path(ge=0)],
+        principal: Annotated[TenantPrincipal, Depends(identity)],
+    ):
+        return store.history(principal, session_id, version)
+
+    @router.post("/sessions/{session_id}/branch", status_code=201, response_model=SessionView)
+    def branch(
+        session_id: ResourceId,
+        body: BranchRequest,
+        principal: Annotated[TenantPrincipal, Depends(identity)],
+    ):
+        return store.branch(principal, session_id, body.version, body.title)
+
+    @router.get("/sessions/{session_id}/runs/{run_id}/steps", response_model=list[StepView])
+    def steps(
+        session_id: ResourceId,
+        run_id: ResourceId,
+        principal: Annotated[TenantPrincipal, Depends(identity)],
+    ):
+        return store.steps(principal, session_id, run_id)
+
+    @router.post(
+        "/sessions/{session_id}/runs/{run_id}/steps/{turn}/branch",
+        status_code=201,
+        response_model=SessionView,
+    )
+    def branch_step(
+        session_id: ResourceId,
+        run_id: ResourceId,
+        turn: Annotated[int, Path(ge=0)],
+        body: TitleRequest,
+        principal: Annotated[TenantPrincipal, Depends(identity)],
+    ):
+        return store.branch_step(principal, session_id, run_id, turn, body.title)
+
+    @router.delete("/sessions/{session_id}", status_code=204)
+    async def delete(
+        session_id: ResourceId, principal: Annotated[TenantPrincipal, Depends(identity)]
+    ):
+        await store.delete_session(principal, session_id)
+        return Response(status_code=204)
+
+    return router

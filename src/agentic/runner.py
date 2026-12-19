@@ -29,8 +29,10 @@ from .contracts import (
     TurnTracer,
     UsageBudget,
 )
+from .control import RunControl, RunStopped
 from .governance import (
     ApprovalDecision,
+    ApprovalRejected,
     ApprovalRequest,
     AuditLogger,
     BudgetExceeded,
@@ -39,7 +41,7 @@ from .governance import (
     TokenBudget,
 )
 from .handoffs import resolve_handoff
-from .memory import Session
+from .memory import Session, await_session_mutation
 from .policies import RetryPolicy, evaluate
 from .result import (
     AgentUpdatedStreamEvent,
@@ -82,6 +84,7 @@ from .tools import (
     tool_enabled,
 )
 from .tracing import TracingConfig, _trace_model_call, trace_turn
+from .tracing.context import context_manifest
 
 
 @dataclass(slots=True)
@@ -271,27 +274,46 @@ async def _durable_run(
             state.agent_name, state.pending_approvals[0]["request"].tool_name
         ):
             raise TenantAccessDenied("Tool access denied")
-        await asyncio.to_thread(store._claim, storage_id, generation)
+        acquire = partial(store._claim, storage_id, generation)
         generation += 1
     else:
         generation = 0
         state = factory(input=input, context=context, agent_name=agent.name)
         state._tenant_id = _tenant_id()
-        await asyncio.to_thread(store._start, storage_id, agent.name)
+        acquire = partial(store._start, storage_id, agent.name)
+    owned = False
+
+    async def acquire_checkpoint() -> None:
+        nonlocal owned
+        await asyncio.to_thread(acquire)
+        owned = True
+
     state.run_id, state._running = run_id, True
     try:
+        await await_session_mutation(acquire_checkpoint())
         result = await fn(agent, input, state=state, **options)
         if state.paused:
             payload = _snapshot(state)
             status = "paused"
         else:
             payload, status = None, "completed"
+    except (asyncio.CancelledError, RunStopped):
+        if owned:
+            await await_session_mutation(
+                asyncio.to_thread(store._finish, storage_id, generation, "cancelled")
+            )
+        raise
     except Exception:
-        await asyncio.to_thread(store._finish, storage_id, generation, "failed")
+        if owned:
+            await await_session_mutation(
+                asyncio.to_thread(store._finish, storage_id, generation, "failed")
+            )
         raise
     finally:
         state._running = False
-    await asyncio.to_thread(store._finish, storage_id, generation, status, payload)
+    await await_session_mutation(
+        asyncio.to_thread(store._finish, storage_id, generation, status, payload)
+    )
     return result
 
 
@@ -374,6 +396,11 @@ class Runner:
         result_journal: ResultSink | None = None,
         checkpoint_store: SQLiteRunCheckpointStore | None = None,
         checkpoint_agents: dict[str, Agent] | None = None,
+        model_turn_observer: Callable[[Model, ModelResponse, dict[str, int | bool]], None]
+        | None = None,
+        plan_only: bool = False,
+        run_control: RunControl | None = None,
+        step_observer: Callable[[int, str, list[Message]], Awaitable[None]] | None = None,
         _stream_emit: Callable[[StreamEvent], Awaitable[None]] | None = None,
         _account_parent_usage: Callable[[Any], None] | None = None,
         **kwargs: Any,
@@ -390,6 +417,8 @@ class Runner:
         repairs = 0
         correction: list[Message] = []
         assert state is not None
+        if plan_only and state.paused:
+            raise ValueError("Planning cannot resume a tool approval")
         if state.done:
             raise ValueError("cannot resume a completed run")
         if state.run_id is None:
@@ -516,6 +545,17 @@ class Runner:
 
         catalogs: dict[int, tuple[Agent, ToolCatalog]] = {}
         while state.turn < max_turns:
+            if run_control is not None:
+                for text in run_control.drain():
+                    for policy in policies:
+                        await policy.check_input(context, current, text)
+                    await guardrail_evaluator(current.input_guardrails, context, current, text)
+                    steer = Message("user", text)
+                    messages.append(steer)
+                    if session is not None:
+                        await session.add_items([steer])
+            if step_observer is not None:
+                await step_observer(state.turn, current.name, list(messages))
             try:
                 active_model = await ModelRouter.validate_model(
                     router.resolve(current, context), current
@@ -541,6 +581,7 @@ class Runner:
                         raise TypeError("Context builder must return ModelInput")
                     codec = output_codec if output_codec is not None else current.output_codec
                     system = prompt.system
+                    hint: str | Awaitable[str] = ""
                     if codec is not None:
                         bind_model = getattr(codec, "bind_model", None)
                         if callable(bind_model):
@@ -551,24 +592,42 @@ class Runner:
                         if not isinstance(hint, str):
                             raise TypeError("Output instructions must be text")
                         system = "\n".join(filter(None, (system, hint)))
-                    if id(current) not in catalogs:
-                        registry = tool_registry_factory(current.tools)
-                        await collect_tools(registry, current.tool_sets)
-                        catalogs[id(current)] = (current, registry)
-                    else:
-                        registry = catalogs[id(current)][1]
-                    visible = [
-                        tool
-                        for tool in registry.as_function_tools()
-                        if not correction
-                        and _tool_allowed(current.name, tool.name)
-                        and await tool_enabled(scope, tool, tool_policy)
-                    ]
+                    registry = None
+                    visible = []
+                    if not plan_only:
+                        if id(current) not in catalogs:
+                            registry = tool_registry_factory(current.tools)
+                            await collect_tools(registry, current.tool_sets)
+                            catalogs[id(current)] = (current, registry)
+                        else:
+                            registry = catalogs[id(current)][1]
+                        visible = [
+                            tool
+                            for tool in registry.as_function_tools()
+                            if not correction
+                            and _tool_allowed(current.name, tool.name)
+                            and await tool_enabled(scope, tool, tool_policy)
+                        ]
                     model_messages = prompt.messages + correction
                     schemas = [tool.schema() for tool in visible]
                     if context_budget is not None:
                         model_messages = context_budget.fit(
                             active_model, prompt.messages, schemas, system=system, repair=correction
+                        )
+                    context_attributes = None
+                    if model_turn_observer is not None or (
+                        tracer is not None
+                        and tracing_config
+                        and tracing_config.get("include_model_spans")
+                        and tracing_config.get("include_context_manifest")
+                    ):
+                        context_attributes = context_manifest(
+                            model_messages,
+                            messages_before_budget=len(prompt.messages) + len(correction),
+                            tool_count=len(schemas),
+                            repair_count=len(correction),
+                            builder_instructions=bool(prompt.system),
+                            codec_instructions=bool(hint),
                         )
                     stream = getattr(active_model, "stream", None) if _stream_emit else None
                     if _stream_emit is not None and callable(stream):
@@ -585,6 +644,7 @@ class Runner:
                             run_id,
                             state.turn,
                             expose_deltas=not (current.output_guardrails or policies or codec),
+                            context_attributes=context_attributes,
                         )
                     else:
                         generate = active_model.generate
@@ -599,11 +659,30 @@ class Runner:
                                 tracing_config,
                                 active_model,
                                 generate,
+                                context_attributes=context_attributes,
                             )
                         response = await state.call(
                             retry_policy, generate, model_messages, schemas, system=system
                         )
                     account_usage(response.usage)
+                    if run_control is not None:
+                        run_control.check()
+                        if run_control.pending:
+                            continue
+                    if plan_only and (response.tool_calls or response.handoff):
+                        raise OutputValidationError("Planning cannot invoke tools or hand off")
+                    if model_turn_observer is not None:
+                        assert context_attributes is not None
+                        if isinstance(context_budget, ContextBudget):
+                            estimated_input = context_budget.count_tokens(
+                                active_model, model_messages, schemas, system=system
+                            )
+                            context_attributes = {
+                                **context_attributes,
+                                "agentic.context.estimated_input_tokens": estimated_input,
+                                "agentic.context.input_limit": context_budget.input_limit,
+                            }
+                        model_turn_observer(active_model, response, context_attributes)
                     await audit.record(
                         "model.response",
                         run_id,
@@ -634,6 +713,7 @@ class Runner:
                         state.agent_name = current.name
                         continue
                     if response.tool_calls:
+                        assert registry is not None
                         await batch.start(
                             current,
                             response.tool_calls,
@@ -668,6 +748,10 @@ class Runner:
                     )
                     for policy in policies:
                         await policy.check_output(context, current, output)
+                    if run_control is not None:
+                        run_control.check()
+                        if run_control.pending:
+                            continue
                     final_message = Message("assistant", response.text)
                     messages.append(final_message)
                     if session is not None:
@@ -718,14 +802,14 @@ class _ToolBatch:
     max_identical_tool_batches: int | None
     account_usage: Callable[[Any], None]
 
-    async def invoke(self, tool, call, settings, lookup_error=None):
+    async def invoke(self, tool, call, settings, lookup_error=None, *, approved=False):
         scope = self.scope.for_tool(call.name, call.id)
         token = _active_tool.set(scope)
         usage_token = _active_usage_account.set(self.account_usage)
         try:
             if lookup_error is not None:
                 raise lookup_error
-            if isinstance(tool, _SubagentTool):
+            if approved or isinstance(tool, _SubagentTool):
                 operation = self.executor.execute(tool, call.arguments, context=self.context)
             else:
                 operation = self.state.call(
@@ -940,7 +1024,7 @@ class _ToolBatch:
                     await self.audit.record(
                         "approval.rejected", self.run_id, tool=call.name, reviewer=decision.reviewer
                     )
-                    raise PermissionError(f"Tool call rejected: {call.name}")
+                    raise ApprovalRejected(f"Tool call rejected: {call.name}")
             settings = await self.execution_settings(tool, call)
             if self.journal is not None:
                 await self.journal.tool_called(call)
@@ -951,7 +1035,9 @@ class _ToolBatch:
             if index == 0 and resume is not None:
                 self.state.pending_approvals.pop(0)
                 self.state.paused = False
-            output, failed = await self.invoke(tool, call, settings, lookup_error)
+            output, failed = await self.invoke(
+                tool, call, settings, lookup_error, approved=decision is not None
+            )
             await self.store_output(call, output, failed, approved=decision is not None)
 
     async def execution_settings(self, tool, call: ToolCall) -> ToolExecution:

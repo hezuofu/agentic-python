@@ -40,6 +40,22 @@ if checkpoint is not None and checkpoint.pending_approval is not None:
 - For server-managed approval timers and a worker that can restart while waiting,
   use the optional [Temporal workflow](temporal.md) instead of SQLite checkpoints.
 
+## Cancellation
+
+If a run is cancelled after it acquires its checkpoint, the runner records
+`cancelled` before propagating cancellation. A terminal write already in
+progress settles first, so a saved `paused` checkpoint remains available for
+review. Cancelled runs have no pending approval. An abrupt process exit can
+still leave a checkpoint marked `running`; reconcile side effects before
+starting a new run.
+
+## Execution Attempts
+
+An approval authorizes one execution attempt. The runner bypasses automatic
+tool retries after approval, including tool-specific retry policies. Tool
+timeouts and configured error handling still apply. Any subsequent invocation
+of the approval-gated tool requires a fresh approval.
+
 ## Run Locally
 
 ```sh

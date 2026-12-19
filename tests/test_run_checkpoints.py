@@ -1,6 +1,7 @@
 import asyncio
 import subprocess
 import sys
+from threading import Event
 
 import pytest
 
@@ -209,3 +210,87 @@ async def test_repeated_tool_batch_is_blocked_after_checkpoint_resume(tmp_path):
         )
     assert invoked == [1]
     assert (await reopened.get("job")).status == "failed"
+
+
+@pytest.mark.parametrize("phase", ["start", "claim", "finish"])
+async def test_cancellation_waits_for_checkpoint_write(tmp_path, monkeypatch, phase):
+    store = SQLiteRunCheckpointStore(tmp_path / "runs.db", revision="v1")
+    options = {"run_id": "job", "checkpoint_store": store}
+    invoked = []
+
+    @function_tool(needs_approval=True)
+    def record() -> str:
+        invoked.append("executed")
+        return "ok"
+
+    responses = [ModelResponse(tool_calls=[ToolCall("record", {}, "approve")])]
+    agent = Agent("worker", tools=[record], model=ScriptedModel(responses))
+    input = "start"
+    if phase == "claim":
+        await Runner.run(agent, input, **options)
+        input = ApprovalDecision("approve", True)
+
+    loop = asyncio.get_running_loop()
+    written = asyncio.Event()
+    release = Event()
+    method = f"_{phase}"
+    original = getattr(store, method)
+
+    def block_write(*args):
+        original(*args)
+        loop.call_soon_threadsafe(written.set)
+        if not release.wait(5):
+            raise TimeoutError("Test did not release checkpoint writer")
+
+    monkeypatch.setattr(store, method, block_write)
+    task = asyncio.create_task(Runner.run(agent, input, **options))
+    try:
+        await asyncio.wait_for(written.wait(), 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        task.cancel()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    checkpoint = await store.get("job")
+    assert checkpoint.status == ("paused" if phase == "finish" else "cancelled")
+    if phase == "finish":
+        assert checkpoint.pending_approval.id == "approve"
+    else:
+        assert checkpoint.pending_approval is None
+        with pytest.raises(RunCheckpointError, match="no available"):
+            await Runner.run(agent, ApprovalDecision("approve", True), **options)
+    assert invoked == []
+
+
+async def test_cancel_during_approved_tool_settles_without_replay(tmp_path):
+    started = asyncio.Event()
+    effects = []
+
+    @function_tool(needs_approval=True)
+    async def record() -> str:
+        effects.append("executed")
+        started.set()
+        await asyncio.Future()
+        return "ok"
+
+    store = SQLiteRunCheckpointStore(tmp_path / "runs.db", revision="v1")
+    options = {"run_id": "job", "checkpoint_store": store}
+    model = ScriptedModel([ModelResponse(tool_calls=[ToolCall("record", {}, "approve")])])
+    agent = Agent("worker", tools=[record], model=model)
+    await Runner.run(agent, "start", **options)
+    decision = ApprovalDecision("approve", True)
+    task = asyncio.create_task(Runner.run(agent, decision, **options))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert (await store.get("job")).status == "cancelled"
+    with pytest.raises(RunCheckpointError, match="no available"):
+        await Runner.run(agent, decision, **options)
+    assert effects == ["executed"]

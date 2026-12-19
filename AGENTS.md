@@ -3,7 +3,7 @@
 ## Project Structure
 
 - `src/agentic/` contains the provider-neutral Python agent framework. Keep framework logic here rather than in the API package.
-- `src/api/` is the sibling FastAPI package for stateless JSON and SSE chat routes.
+- `src/api/` is the sibling FastAPI package. Wire services in `main.py`, share authentication in `dependencies.py`, declare endpoints in `routers/`, define Pydantic request and response models in `schemas/`, and keep runtime coordination and persistence in `services/`.
 - `tests/` covers the runtime and loopback protocols. `integration_tests/` covers external services. `docs/` and `examples/` contain the site sources and runnable samples. `frontend/` is a placeholder.
 
 ## Development Commands
@@ -33,5 +33,7 @@ Name files `test_*.py` and test functions `test_*`. Pytest runs async tests thro
 ## Commits and Pull Requests
 
 Use a short, imperative subject and a detailed body for every commit. Record what changed and where, why it changed, and any behavior, compatibility, or configuration impact. Include verification commands and results, and state what was not verified. Do not rely on the subject alone.
+
+Never include `Co-Authored-By` anywhere in a commit message, regardless of capitalization. Check the full message when creating or amending a commit, including any automatically generated trailers.
 
 In pull requests, summarize the change, link related issues when available, and report verification commands and results. Include screenshots for visible UI changes.

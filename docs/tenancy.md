@@ -40,7 +40,8 @@ app = create_app(authenticate=BearerTokens({
   tenant's approvals. Runner checks the reviewer's agent and tool grants
   against the restored run before approving execution; keep the database
   private. Tenant sessions and approvals are shared within the tenant, not
-  private to an individual subject. The HTTP chat API does not expose approvals.
+  private to an individual subject. The optional HTTP approval API also
+  requires the reviewer's pending tool grant. See [Durable Tool Approvals](http.md#durable-tool-approvals).
 - For protected Temporal, expose only `TenantTemporalRuns` through your
   authenticated application. Configure its queue and revision server-side and
   a matching dedicated Worker with `resolve_principal(tenant_id, subject)`.

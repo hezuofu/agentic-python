@@ -7,11 +7,18 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from .agent import Agent, Message, ToolCall
 from .governance import ApprovalDecision, ApprovalRequest
-from .tenancy import TenantAccessDenied, _check_review, _resource_key, _tenant_id
+from .tenancy import (
+    TenantAccessDenied,
+    _check_agent,
+    _check_review,
+    _resource_key,
+    _tenant_id,
+    _tool_allowed,
+)
 
 if TYPE_CHECKING:
     from .runner import RunState
@@ -55,14 +62,57 @@ class SQLiteRunCheckpointStore:
             """)
             yield db
 
-    async def get(self, run_id: str) -> RunCheckpoint | None:
+    async def get(self, run_id: str, *, root_agent: str | None = None) -> RunCheckpoint | None:
+        """Read a checkpoint, optionally enforcing the entry agent and pending tool grants."""
         _check_review()
         row = await asyncio.to_thread(self._read, _resource_key("checkpoint", run_id))
         if row is None:
             return None
-        status, _, _, _, payload = row
-        request = ApprovalRequest(**_decode(payload)["request"]) if status == "paused" else None
+        status, revision, saved_root, _, payload = row
+        if root_agent is not None:
+            _check_agent(root_agent)
+            if saved_root != root_agent:
+                return None
+            if revision != self.revision:
+                raise RunCheckpointError("Checkpoint runtime revision does not match")
+        request = None
+        if status == "paused":
+            saved = _decode(payload)
+            request = ApprovalRequest(**saved["request"])
+            if root_agent is not None:
+                agent = saved["agent_name"]
+                if saved.get("tenant_id") != _tenant_id():
+                    raise TenantAccessDenied("Checkpoint access denied")
+                _check_agent(agent)
+                if not _tool_allowed(agent, request.tool_name):
+                    raise TenantAccessDenied("Tool access denied")
         return RunCheckpoint(run_id, status, request)
+
+    async def get_status(self, run_id: str, *, root_agent: str) -> str | None:
+        """Read tenant-scoped status without access to approval details."""
+        _check_agent(root_agent)
+        row = await asyncio.to_thread(self._read, _resource_key("checkpoint", run_id))
+        if row is None or row[2] != root_agent:
+            return None
+        if row[1] != self.revision:
+            raise RunCheckpointError("Checkpoint runtime revision does not match")
+        return cast(str, row[0])
+
+    async def cancel_paused(self, run_id: str, *, root_agent: str) -> None:
+        _check_agent(root_agent)
+        await asyncio.to_thread(
+            self._cancel_paused, _resource_key("checkpoint", run_id), root_agent
+        )
+
+    def _cancel_paused(self, key: str, root_agent: str) -> None:
+        with self._connection() as db:
+            changed = db.execute(
+                "UPDATE agent_run_checkpoints SET status='cancelled', payload=NULL "
+                "WHERE run_id=? AND revision=? AND root_agent=? AND status='paused'",
+                (key, self.revision, root_agent),
+            ).rowcount
+            if not changed:
+                raise RunCheckpointError("No paused checkpoint to cancel")
 
     def _read(self, run_id):
         with self._connection() as db:

@@ -88,6 +88,10 @@ class ApprovalDecision:
     reason: str = ""
 
 
+class ApprovalRejected(PermissionError):
+    """A reviewer rejected a pending tool call."""
+
+
 class HITLController:
     def __init__(self, review=None):
         self.review = review

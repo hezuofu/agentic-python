@@ -205,8 +205,10 @@ from .tools import (
     function_tool,
 )
 from .tracing import (
+    CostProcessor,
     OTelProcessor,
     Span,
+    TokenRates,
     TraceProcessor,
     Tracer,
     TracingConfig,
@@ -344,7 +346,9 @@ __all__ = [
     "ModelSettings",
     "ModelTracing",
     "ModelUsage",
+    "CostProcessor",
     "OTelProcessor",
+    "TokenRates",
     "OutputGuardrailResult",
     "OutputGuardrailTripwireTriggered",
     "PluginPipeline",

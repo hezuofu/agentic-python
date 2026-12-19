@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import dataclass
 
 from anyio import create_task_group, fail_after
@@ -9,6 +10,11 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 CHAT_PATHS = frozenset({"/v1/chat", "/v1/chat/stream"})
+APPROVAL_PATH = "/v1/runs/{run_id}/approval"
+RUN_PATH = "/v1/runs/{run_id}"
+_RUN_READ = re.compile(r"/v1/runs/[^/]+(?:/approval)?/?")
+_RUN_WRITE = re.compile(r"/v1/runs/[^/]+/approval(?:/stream)?/?")
+_RUN_CONTROL = re.compile(r"/v1/runs/[^/]+/(?:steer|stop)/?")
 
 
 class _BodyTooLarge(Exception):
@@ -48,28 +54,54 @@ class ChatLimits:
 
 
 class ChatAdmissionMiddleware:
-    def __init__(self, app: ASGIApp, limits: ChatLimits) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        limits: ChatLimits,
+        *,
+        approvals: bool = False,
+        workspace: bool = False,
+        controls: bool = False,
+    ) -> None:
         self.app = app
         self.limits = limits
         self.in_flight = 0
+        self.approvals = approvals
+        self.workspace = workspace
+        self.controls = controls
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["method"] != "POST":
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         path, root = scope["path"], scope.get("root_path", "").rstrip("/")
         if root and path.startswith(root + "/"):
             path = path[len(root) :]
-        if path not in CHAT_PATHS:
+        method = scope["method"]
+        chat = method == "POST" and path in CHAT_PATHS
+        approval = self.approvals and (
+            (method == "GET" and _RUN_READ.fullmatch(path))
+            or (method == "POST" and _RUN_WRITE.fullmatch(path))
+        )
+        workspace = self.workspace and path.startswith(("/v1/projects", "/v1/sessions/"))
+        control = self.controls and method == "POST" and _RUN_CONTROL.fullmatch(path)
+        task = self.controls and (path == "/v1/tasks" or path.startswith("/v1/tasks/"))
+        artifact = self.controls and method == "GET" and "/artifacts" in path
+        if not any((chat, approval, workspace, control, task, artifact)):
             await self.app(scope, receive, send)
             return
-        if self.in_flight >= self.limits.max_in_flight:
+        if self.in_flight >= self.limits.max_in_flight + (4 if control else 0):
             response = JSONResponse({"code": "overloaded"}, 503, headers={"Retry-After": "1"})
             await response(scope, receive, send)
             return
         self.in_flight += 1
         try:
-            await self._handle(scope, receive, send, streaming=path.endswith("/stream"))
+            if method in ("GET", "DELETE"):
+                await self.app(scope, receive, send)
+            else:
+                await self._handle(
+                    scope, receive, send, streaming=path.rstrip("/").endswith("/stream")
+                )
         finally:
             self.in_flight -= 1
 

@@ -899,7 +899,7 @@ def test_voice_errors_and_realtime_cancellation():
     assert result.final_output == "ok"
 
 
-def test_result_plugin_approval_retry_replay_and_listener_isolation(caplog):
+def test_result_plugin_approval_replay_and_listener_isolation(caplog):
     from agentic import ResultPlugin, RunResultBase
     from agentic.items import ToolCallItem
     from agentic.result import RunResult as CanonicalResult
@@ -919,8 +919,6 @@ def test_result_plugin_approval_retry_replay_and_listener_isolation(caplog):
     @function_tool(needs_approval=True)
     def echo(value: int):
         attempts.append(value)
-        if len(attempts) == 1:
-            raise TimeoutError
         return value
 
     call = ToolCall("echo", {"value": 7}, "c")
@@ -932,7 +930,7 @@ def test_result_plugin_approval_retry_replay_and_listener_isolation(caplog):
     assert not paused.events and not seen
     result = run(runtime.run(ApprovalDecision("c", True), state=paused.state, run_id="resume"))
     assert CanonicalResult is RunResult and isinstance(result, RunResultBase)
-    assert attempts == [7, 7] and result.new_items == [call, 7]
+    assert attempts == [7] and result.new_items == [call, 7]
     assert [event.name for event in seen] == [
         "tool_called",
         "tool_output",
@@ -1464,7 +1462,8 @@ def test_custom_tool_access_and_exclusive_resume():
     run(scenario())
 
 
-def test_approved_failure_consumes_decision_and_tool_retry_is_independent():
+@pytest.mark.parametrize("tool_retry", [False, True])
+def test_approved_failure_consumes_decision_and_disables_tool_retries(tool_retry):
     from agentic import RetryPolicy, RuntimeComponents, ToolExecution
 
     effects = []
@@ -1476,12 +1475,14 @@ def test_approved_failure_consumes_decision_and_tool_retry_is_independent():
 
     async def execution(scope, tool, call):
         assert scope.agent.name == "a" and tool is write
-        return ToolExecution(retry_policy=RetryPolicy(0))
+        return ToolExecution(retry_policy=RetryPolicy(5))
 
     model = ScriptedModel([ModelResponse(tool_calls=[ToolCall("write", {}, "w")])])
     runtime = AgentRuntime(
         Agent("a", tools=[write], model=model),
-        components=RuntimeComponents(tool_execution=execution, retry_policy=RetryPolicy(4)),
+        components=RuntimeComponents(
+            tool_execution=execution if tool_retry else None, retry_policy=RetryPolicy(4)
+        ),
     )
     state = run(runtime.run("go")).state
     approval = ApprovalDecision("w", True)

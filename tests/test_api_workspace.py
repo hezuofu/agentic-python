@@ -1,0 +1,201 @@
+import asyncio
+
+import pytest
+
+from agentic import Agent, AgentRuntime, ModelResponse, ToolCall, function_tool
+from agentic.checkpoints import SQLiteRunCheckpointStore
+from agentic.tenancy import TenantPrincipal
+
+pytest.importorskip("fastapi")
+httpx = pytest.importorskip("httpx")
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    from api.main import create_app
+    from api.services.artifacts import ArtifactStore
+    from api.services.workspace import WorkspaceStore
+
+    calls = []
+
+    @function_tool(needs_approval=True)
+    def record(value: str) -> str:
+        calls.append(value)
+        return value
+
+    class Model:
+        async def generate(self, messages, tools, *, system):
+            last = messages[-1].content
+            if last == "plan":
+                assert not tools
+                return ModelResponse(text='{"steps":["Draft the reply"]}')
+            if last == "approve":
+                return ModelResponse(tool_calls=[ToolCall("record", {"value": "recorded"}, "1")])
+            return ModelResponse(text=f"echo: {last}")
+
+    grants = {"chat": ("record",)}
+    auth = {
+        "owner": TenantPrincipal("tenant", "owner", grants, True),
+        "other": TenantPrincipal("tenant", "other", grants, True),
+    }
+
+    def app():
+        return create_app(
+            lambda: AgentRuntime(Agent("chat", model=Model(), tools=[record])),
+            authenticate=auth.get,
+            checkpoint_store=SQLiteRunCheckpointStore(tmp_path / "runs.db", revision="test"),
+            workspace_store=WorkspaceStore(tmp_path / "workspace.db"),
+            artifact_store=ArtifactStore(tmp_path / "artifacts.db"),
+        )
+
+    return app, calls
+
+
+def client(app, token="owner"):
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://local",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+async def create_session(http):
+    project = await http.post("/v1/projects", json={"title": "Project"})
+    assert project.status_code == 201
+    project_id = project.json()["id"]
+    response = await http.post(f"/v1/projects/{project_id}/sessions", json={"title": "Chat"})
+    assert response.status_code == 201
+    return response.json()["id"]
+
+
+async def task_state(http, path, status):
+    from anyio import fail_after
+
+    with fail_after(5):
+        state = (await http.get(path)).json()
+        while state["status"] != status:
+            state = (await http.get(path, params={"after": state["revision"]})).json()
+            await asyncio.sleep(0)
+        return state
+
+
+async def test_workspace_plan_checkpoint_branch_and_artifact(workspace):
+    make_app, _ = workspace
+    app = make_app()
+    schema = app.openapi()
+    assert "SessionHistory" in schema["components"]["schemas"]
+    assert "TaskView" in schema["components"]["schemas"]
+    assert "ArtifactView" in schema["components"]["schemas"]
+    async with client(app) as http, client(app, "other") as other:
+        key = await create_session(http)
+        path = f"/v1/sessions/{key}"
+        assert (await other.get(path)).status_code == 404
+        invalid = await http.post("/v1/chat", json={"input": "plan", "plan": {"steps": [1]}})
+        assert invalid.status_code == 422
+        plan = await http.post(
+            "/v1/chat", json={"input": "plan", "mode": "plan_only", "session_id": key}
+        )
+        assert plan.json()["output"] == {"steps": ["Draft the reply"]}
+        assert (await http.get(path)).json()["version"] == 0
+        result = await http.post(
+            "/v1/chat", json={"input": "run", "session_id": key, "plan": {"steps": ["Edited step"]}}
+        )
+        assert result.status_code == 200
+        data = result.json()
+        assert "Edited step" in data["output"]
+        run_id = data["run_id"]
+        assert (await http.get(path)).json()["version"] == 1
+        steps = f"{path}/runs/{run_id}/steps"
+        assert (await http.get(steps)).json() == [{"turn": 0, "agent": "chat"}]
+        branch = await http.post(f"{steps}/0/branch", json={"title": "Fork"})
+        assert branch.status_code == 201
+        branched = branch.json()["id"]
+        assert len((await http.get(f"/v1/sessions/{branched}")).json()["history"]) == 1
+        assert (
+            await http.post("/v1/chat", json={"input": "continue", "session_id": branched})
+        ).is_success
+        artifacts = f"/v1/runs/{run_id}/artifacts"
+        assert (await http.get(artifacts)).json() == data["artifacts"]
+        preview = f"{artifacts}/{data['artifacts'][0]['id']}"
+        assert (await http.get(preview)).text == data["output"]
+        assert (await other.get(preview)).status_code == 404
+        assert (await http.delete(path)).status_code == 204
+
+
+async def test_workspace_approval_survives_restart_and_commits_once(workspace):
+    make_app, calls = workspace
+    async with client(make_app()) as http:
+        key = await create_session(http)
+        paused = await http.post("/v1/chat", json={"input": "approve", "session_id": key})
+        assert paused.status_code == 409
+        assert paused.json()["code"] == "approval_required"
+        approval = f"/v1/runs/{paused.json()['run_id']}/approval"
+    async with client(make_app()) as http, client(make_app(), "other") as other:
+        assert (await other.get(approval)).status_code == 404
+        detail = await http.get(approval)
+        request = {"request_id": detail.json()["request_id"], "approved": True}
+        assert (await http.post(approval, json=request)).status_code == 200
+        assert (await http.post(approval, json=request)).status_code == 409
+        history = (await http.get(f"/v1/sessions/{key}")).json()
+        assert history["version"] == 1
+        assert history["history"][-1]["content"] == "echo: recorded"
+        assert calls == ["recorded"]
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_background_approval_updates_task(workspace, cancel):
+    make_app, calls = workspace
+    app = make_app()
+    async with client(app) as http, client(app, "other") as other:
+        submitted = await http.post("/v1/tasks", json={"input": "approve"})
+        assert submitted.status_code == 202
+        key = submitted.json()["run_id"]
+        path, approval = f"/v1/tasks/{key}", f"/v1/runs/{key}/approval"
+        await task_state(http, path, "paused")
+        assert (await other.get(path)).status_code == 404
+        if cancel:
+            assert (await http.post(f"{path}/cancel")).status_code == 202
+            assert (await http.get(path)).json()["status"] == "cancelled"
+            assert (await http.get(approval)).status_code == 409
+            assert calls == []
+        else:
+            request_id = (await http.get(approval)).json()["request_id"]
+            response = await http.post(
+                f"{approval}/stream", json={"request_id": request_id, "approved": True}
+            )
+            assert "event: completed" in response.text
+            assert (await http.get(path)).json()["result"]["output"] == "echo: recorded"
+            assert calls == ["recorded"]
+
+
+@pytest.mark.parametrize("stop", [False, True])
+async def test_steer_or_stop_active_background_run(stop):
+    from api.main import create_app
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class Model:
+        async def generate(self, messages, tools, *, system):
+            if messages[-1].content == "initial":
+                started.set()
+                await release.wait()
+            return ModelResponse(text=messages[-1].content)
+
+    principal = TenantPrincipal("local", "owner", {"chat": ()})
+    app = create_app(
+        lambda: AgentRuntime(Agent("chat", model=Model())), authenticate=lambda _: principal
+    )
+    async with app.router.lifespan_context(app), client(app) as http:
+        task = (await http.post("/v1/tasks", json={"input": "initial"})).json()
+        key = task["run_id"]
+        await asyncio.wait_for(started.wait(), timeout=5)
+        run = f"/v1/runs/{key}"
+        if stop:
+            assert (await http.post(f"{run}/stop")).status_code == 202
+        else:
+            assert (await http.post(f"{run}/steer", json={"input": "updated"})).status_code == 202
+        release.set()
+        status = "cancelled" if stop else "completed"
+        result = (await task_state(http, f"/v1/tasks/{key}", status))["result"]
+        assert result["code" if stop else "output"] == ("run_stopped" if stop else "updated")

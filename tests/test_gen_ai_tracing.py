@@ -9,13 +9,17 @@ from agentic import (
     ChatCompletionsHTTPModel,
     ContextBudget,
     ContextBudgetExceeded,
+    CostProcessor,
     ModelResponse,
     OTelProcessor,
     Runner,
+    TokenRates,
     Tracer,
     TracingPlugin,
 )
 from agentic.policies import RetryPolicy
+from agentic.tenancy import TenantPrincipal, tenant_scope
+from agentic.tracing.cost import COST_ATTRIBUTE, COST_METRIC
 
 CONFIG = {"include_model_spans": True}
 
@@ -37,7 +41,8 @@ async def test_http_model_exports_gen_ai_spans_and_histograms(monkeypatch, strea
     meters = MeterProvider(metric_readers=[reader])
     otel = sdk.get_tracer(__name__)
     processor = OTelProcessor(otel, meter=meters.get_meter(__name__))
-    tracer = Tracer([processor])
+    prices = {("test-provider", "actual-model"): TokenRates(2, 4, 0.5)}
+    tracer = Tracer([CostProcessor(prices, include_tenant=True), processor])
     metadata = {"model": "actual-model", "id": "response-1"}
     usage = {
         "prompt_tokens": 12,
@@ -76,7 +81,8 @@ async def test_http_model_exports_gen_ai_spans_and_histograms(monkeypatch, strea
         max_tokens=100,
     )
     try:
-        with otel.start_as_current_span("upstream"):
+        principal = TenantPrincipal("tenant-a", "private subject", {"a": frozenset()})
+        with otel.start_as_current_span("upstream"), tenant_scope(principal):
             async with AgentRuntime(
                 Agent("a", model=model, instructions="private instructions"),
                 plugins=[TracingPlugin(tracer, CONFIG)],
@@ -107,6 +113,8 @@ async def test_http_model_exports_gen_ai_spans_and_histograms(monkeypatch, strea
             "gen_ai.usage.output_tokens": 3,
             "gen_ai.usage.cache_read.input_tokens": 5,
             "gen_ai.usage.reasoning.output_tokens": 2,
+            COST_ATTRIBUTE: pytest.approx(0.0000285),
+            "agentic.tenant.id": "tenant-a",
         }
         assert "private" not in repr(tracer.export())
         data = {
@@ -122,6 +130,9 @@ async def test_http_model_exports_gen_ai_spans_and_histograms(monkeypatch, strea
             "output": 3,
         }
         assert all("gen_ai.response.id" not in p.attributes for p in points)
+        (cost,) = data[COST_METRIC]
+        assert cost.value == pytest.approx(0.0000285)
+        assert "agentic.tenant.id" not in cost.attributes
     finally:
         sdk.shutdown()
         meters.shutdown()
@@ -207,3 +218,43 @@ async def test_context_preflight_failure_does_not_count_as_a_model_call():
             context_budget=ContextBudget(1),
         )
     assert [span.name for span in tracer.spans] == ["agent.turn"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "error", "expected"),
+    [
+        ({}, None, 0.000016),
+        ({"gen_ai.usage.input_tokens": 0, "gen_ai.usage.output_tokens": 0}, None, 0),
+        ({"gen_ai.usage.input_tokens": None}, None, None),
+        ({"gen_ai.usage.output_tokens": False}, None, None),
+        ({"gen_ai.usage.cache_read.input_tokens": 5}, None, None),
+        ({"gen_ai.response.model": "unpriced"}, None, None),
+        ({"gen_ai.provider.name": "other"}, None, None),
+        ({"gen_ai.operation.name": "other"}, None, None),
+        ({}, "CancelledError", None),
+    ],
+)
+def test_cost_processor_skips_unpriceable_calls(changes, error, expected):
+    tracer = Tracer([CostProcessor({("provider", "model"): TokenRates(2, 4)})])
+    attributes = {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": "provider",
+        "gen_ai.request.model": "model",
+        "gen_ai.usage.input_tokens": 4,
+        "gen_ai.usage.output_tokens": 2,
+        **changes,
+    }
+    with tenant_scope(TenantPrincipal("tenant-a", "subject")):
+        span = tracer.start("chat model", **attributes)
+        tracer.end(span, error=error)
+    if expected is None:
+        assert COST_ATTRIBUTE not in span.attributes
+    else:
+        assert span.attributes[COST_ATTRIBUTE] == pytest.approx(expected)
+    assert "agentic.tenant.id" not in span.attributes
+
+
+@pytest.mark.parametrize("invalid", [-1, float("nan"), float("inf"), True, None])
+def test_token_rates_reject_invalid_prices(invalid):
+    with pytest.raises(ValueError, match="nonnegative"):
+        TokenRates(invalid, 1)
