@@ -1,0 +1,50 @@
+name: CI
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv run --locked --no-dev --group test --extra api --extra a2a --extra mcp --extra docker --extra temporal --extra otel pytest --strict-markers -ra
+
+  delivery:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.11'
+      - run: uv lock --check
+      - run: uv run --locked ruff check src tests integration_tests examples scripts
+      - run: uv run --locked ruff format --check src tests integration_tests examples scripts
+      - run: uv run --locked --group test --extra api --extra a2a --extra mcp --extra docker --extra temporal --extra otel --extra voice python scripts/check_types.py
+      - run: uv run --locked --no-dev --group docs mkdocs build --strict
+      - run: uv build
+      - run: uv run --locked --no-dev python -m agentic.testing.benchmark
+      - run: |
+          uv run --locked --no-dev --extra api python examples/chat.py
+          uv run --locked --no-dev --extra api python examples/sse.py
+          uv run --locked --no-dev python examples/approval.py
+          uv run --locked --no-dev python examples/memory.py
+      - run: uv run --locked --no-dev --group test --extra api pytest tests/test_api.py
+      - run: |
+          uv run --locked --no-dev --group test --extra mcp pytest tests/test_mcp_http.py
+          uv run --locked --no-dev --extra mcp python examples/mcp_client.py --help
+      - run: |
+          uv run --locked --no-dev --group test --extra a2a pytest tests/test_a2a_v1.py
+          uv run --locked --no-dev --extra a2a python examples/a2a_client.py --help
+      - run: uv run --locked --no-dev --group test --extra docker pytest tests/test_docker_sandbox.py
+      - run: uv run --locked --no-dev --group test --extra temporal pytest tests/test_temporal_runs.py
+      - run: uv run --locked --no-dev --group test --extra otel pytest tests/test_gen_ai_tracing.py
+      - run: uv run --locked --no-dev --extra voice python -c 'import agentic.voice'

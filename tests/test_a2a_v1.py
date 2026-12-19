@@ -1,5 +1,6 @@
 import asyncio
 import socket
+import sys
 from contextlib import aclosing
 
 import pytest
@@ -235,6 +236,27 @@ async def test_v1_peer_is_available_as_runtime_tool(peer):
         ) as runtime:
             result = await runtime.run("go")
     assert result.final_output == "ok" and len(calls) == 1
+
+
+async def test_a2a_example_calls_trusted_loopback_peer(peer, monkeypatch):
+    _, url, _, _, _ = peer
+    monkeypatch.delenv("A2A_TOKEN", raising=False)
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "examples/a2a_client.py",
+        url,
+        "hello",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        output, errors = await asyncio.wait_for(process.communicate(), 15)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    assert process.returncode == 0, errors.decode(errors="replace")
+    assert b"remote-hello" in output
 
 
 async def test_connection_rejects_cross_origin_before_network():

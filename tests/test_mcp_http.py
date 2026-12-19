@@ -1,5 +1,6 @@
 import asyncio
 import socket
+import sys
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -91,6 +92,36 @@ async def test_sdk_http_runner_round_trip(json_response):
             assert calls == [3, 0]
         with pytest.raises(RuntimeError):
             await client.list_tools()
+
+
+async def test_mcp_example_calls_trusted_loopback_server(monkeypatch):
+    server_type = pytest.importorskip("mcp.server.mcpserver").MCPServer
+    server = server_type("Example tools", log_level="CRITICAL")
+
+    @server.tool()
+    def lookup_order(order_id: int) -> dict[str, int]:
+        return {"found": order_id}
+
+    monkeypatch.delenv("MCP_TOKEN", raising=False)
+    async with mcp_test_server(server, json_response=True) as url:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "examples/mcp_client.py",
+            url,
+            "lookup_order",
+            "--arguments",
+            '{"order_id": 123}',
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            output, errors = await asyncio.wait_for(process.communicate(), 15)
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+    assert process.returncode == 0, errors.decode(errors="replace")
+    assert b'"found": 123' in output
 
 
 @pytest.mark.parametrize("failure", [None, "cursor", "limit", "duplicate"])

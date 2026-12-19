@@ -1,0 +1,22 @@
+site_name: Agentic Python
+strict: true
+nav:
+  - Quickstart: index.md
+  - Run the HTTP Service: http.md
+  - Tenant Access: tenancy.md
+  - Local Long-Term Memory: memory.md
+  - Docker Workspaces: docker.md
+  - Stream an Agent Run: streaming.md
+  - Tool Scheduling: scheduling.md
+  - Isolated Subagents: subagents.md
+  - Conversation History Compaction: compaction.md
+  - Model Request Context Budget: budget.md
+  - Native Structured Output: structured-output.md
+  - GenAI Telemetry: telemetry.md
+  - Local Regression Benchmark: benchmark.md
+  - Deterministic Trajectory Evaluation: trajectory.md
+  - Model-Judged Evaluation: judge.md
+  - Remote MCP Tools: mcp.md
+  - A2A 1.0 Delegation: a2a.md
+  - Durable Tool Approvals: approvals.md
+  - Temporal Approval Workflows: temporal.md

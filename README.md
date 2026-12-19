@@ -3,6 +3,9 @@
 - `src/agentic`: agent framework, imported as `agentic`.
 - `src/api`: optional FastAPI service for JSON and SSE chat.
 
+See the [documentation quickstart](docs/index.md) for runnable examples, or
+build the site with `uv run --locked --no-dev --group docs mkdocs build --strict`.
+
 ## Run the HTTP Service
 
 Install with `pip install -e ".[api]"`. Configure the Chat Completions endpoint,
@@ -217,7 +220,7 @@ async with DockerSandbox() as sandbox:
   daemon becomes unreachable, reconcile containers labeled
   `org.agentic-framework.sandbox=ephemeral` before retrying.
 - Set `AGENTIC_TEST_DOCKER_IMAGE` to the local image name and run
-  `python -m pytest tests/test_docker_sandbox.py` for real Engine tests. The
+  `python -m pytest integration_tests/test_live_docker_sandbox.py` for real Engine tests. The
   other declared sandbox extras are not enabled by this adapter.
 
 ## Stream an Agent Run
