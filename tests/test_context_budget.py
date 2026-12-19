@@ -18,6 +18,7 @@ from agentic import (
     ScriptedModel,
     SQLiteRunCheckpointStore,
     ToolCall,
+    Tracer,
     function_tool,
 )
 from agentic.memory import InMemorySession
@@ -34,6 +35,74 @@ class RecordingModel(ScriptedModel):
 
     async def stream(self, messages, tools=(), *, system=None):
         yield await self.generate(messages, tools, system=system)
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_context_manifest_describes_final_request_without_content(streamed, enabled):
+    @function_tool
+    def tool() -> str:
+        return "private output"
+
+    @function_tool(enabled=False)
+    def hidden() -> str:
+        return "private hidden output"
+
+    session = InMemorySession()
+    await session.add_items(
+        [
+            Message("user", "private old"),
+            Message("assistant", "private answer"),
+            Message("user", "private reference", metadata={"context_memory": True}),
+        ]
+    )
+    tracer = Tracer()
+    model = RecordingModel([ModelResponse(text="7")])
+    agent = Agent(
+        "a",
+        model=model,
+        tools=[tool, hidden],
+        instructions="private instructions",
+        output_codec=JsonOutput(int),
+    )
+    options = {
+        "session": session,
+        "tracer": tracer,
+        "tracing_config": {"include_model_spans": True, "include_context_manifest": enabled},
+        "context_budget": ContextBudget(
+            2, count_tokens=lambda _, messages, *a, **kw: len(messages)
+        ),
+    }
+    if streamed:
+        run = Runner.run_streamed(agent, "private current", **options)
+        async for _ in run.stream_events():
+            pass
+        result = run.final
+    else:
+        result = await Runner.run(agent, "private current", **options)
+    assert result.final_output == 7
+    (request,) = model.requests
+    assert [message.content for message in request[0]] == ["private reference", "private current"]
+    (span,) = [span for span in tracer.spans if span.name == "chat"]
+    manifest = {k: v for k, v in span.attributes.items() if k.startswith("agentic.context.")}
+    if enabled:
+        assert manifest == {
+            "agentic.context.messages": 2,
+            "agentic.context.messages.before_budget": 4,
+            "agentic.context.messages.repair": 0,
+            "agentic.context.tools": 1,
+            "agentic.context.instructions.builder": True,
+            "agentic.context.instructions.codec": True,
+            "agentic.context.messages.role.system": 0,
+            "agentic.context.messages.role.user": 1,
+            "agentic.context.messages.role.assistant": 0,
+            "agentic.context.messages.role.tool": 0,
+            "agentic.context.messages.role.context": 1,
+            "agentic.context.messages.role.other": 0,
+        }
+    else:
+        assert manifest == {}
+    assert "private" not in repr(tracer.export())
 
 
 @pytest.mark.parametrize("streamed", [False, True])

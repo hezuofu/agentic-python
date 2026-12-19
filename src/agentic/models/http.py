@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from ..agent import Message, ModelResponse, ModelTextDelta, ModelUsage, ToolCall
 from ..exceptions import ModelRefusalError
+from .fallback import ModelEndpointError
 
 logger = logging.getLogger("agentic_framework.models.http")
 _DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -234,9 +235,12 @@ class ChatCompletionsHTTPModel:
         except urllib.error.HTTPError as exc:
             exc.close()
             logger.error("Model endpoint returned HTTP %s", exc.code)
-            raise RuntimeError(f"model HTTP {exc.code}") from exc
+            raise ModelEndpointError(f"model HTTP {exc.code}", status_code=exc.code) from exc
         except urllib.error.URLError as exc:
-            raise RuntimeError(f"model connection failed: {exc.reason}") from exc
+            raise ModelEndpointError(
+                f"model connection failed: {exc.reason}",
+                transient=isinstance(exc.reason, (TimeoutError, ConnectionError)),
+            ) from exc
 
     def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._open(payload) as response:

@@ -9,6 +9,10 @@ from agentic import (
     Agent,
     AgentRuntime,
     ChatCompletionsHTTPModel,
+    FallbackModel,
+    ModelEndpointError,
+    ModelResponse,
+    ScriptedModel,
     ToolContext,
     function_tool,
 )
@@ -134,6 +138,30 @@ def test_http_model_errors():
         ChatCompletionsHTTPModel._parse(
             {"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": -1}}
         )
+
+
+@pytest.mark.parametrize("status", [401, 503])
+def test_http_model_status_drives_failover(monkeypatch, status):
+    monkeypatch.setattr(_Handler, "status", status)
+    server = _server()
+    try:
+        primary = ChatCompletionsHTTPModel(
+            base_url=f"http://127.0.0.1:{server.server_port}", api_key="k", model="m"
+        )
+        backup = ScriptedModel([ModelResponse(text="backup")])
+        model = FallbackModel(primary, backup)
+        messages = [Message("user", "hello")]
+        if status == 503:
+            assert asyncio.run(model.generate(messages)).text == "backup"
+            backup.assert_complete()
+        else:
+            with pytest.raises(ModelEndpointError) as failure:
+                asyncio.run(model.generate(messages))
+            assert failure.value.status_code == status
+            assert asyncio.run(backup.generate(messages)).text == "backup"
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_http_model_closes_runtime_loop():

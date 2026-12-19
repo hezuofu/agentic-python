@@ -9,7 +9,9 @@ import sqlite3
 import unicodedata
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from datetime import datetime
 from pathlib import Path
+from time import time
 from typing import Any
 
 from .embedding import MemoryEmbedding
@@ -40,6 +42,13 @@ CREATE TABLE IF NOT EXISTS agentic_memory_vectors (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS agentic_memory_vector_lookup
     ON agentic_memory_vectors (tenant, namespace, model_id, dimensions);
+CREATE TABLE IF NOT EXISTS agentic_memory_expirations (
+    tenant TEXT NOT NULL, namespace TEXT NOT NULL, key TEXT NOT NULL, expires_at REAL NOT NULL,
+    PRIMARY KEY (tenant, namespace, key),
+    FOREIGN KEY (tenant, namespace, key) REFERENCES agentic_memory_records ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS agentic_memory_expiration_lookup
+    ON agentic_memory_expirations (tenant, namespace, expires_at, key);
 """
 
 
@@ -90,9 +99,17 @@ class SQLiteLongTermMemory(LongTermMemory):
             with db:
                 yield db
 
-    async def store(self, key: str, value: Any, **metadata: Any) -> None:
+    async def store(
+        self, key: str, value: Any, *, expires_at: datetime | None = None, **metadata: Any
+    ) -> None:
+        """Upsert a record, optionally expiring it at a timezone-aware instant."""
         scope = self._scope()
         self._validate_key(key)
+        deadline = None
+        if expires_at is not None:
+            if not isinstance(expires_at, datetime) or expires_at.utcoffset() is None:
+                raise ValueError("expires_at must be a timezone-aware datetime")
+            deadline = expires_at.timestamp()
         payload = json.dumps(value, ensure_ascii=False, allow_nan=False)
         attributes = json.dumps(metadata, ensure_ascii=False, allow_nan=False)
         text = value if isinstance(value, str) else payload
@@ -105,7 +122,7 @@ class SQLiteLongTermMemory(LongTermMemory):
                 json.dumps(await embedding.vector(text)),
             )
         await await_session_mutation(
-            asyncio.to_thread(self._store, scope, key, payload, attributes, text, vector)
+            asyncio.to_thread(self._store, scope, key, payload, attributes, text, vector, deadline)
         )
 
     def _store(
@@ -116,6 +133,7 @@ class SQLiteLongTermMemory(LongTermMemory):
         attributes: str,
         text: str,
         vector: tuple[str, int, str] | None,
+        deadline: float | None,
     ) -> None:
         terms = set(_terms(text, index=True))
         with self._connect() as db:
@@ -125,6 +143,19 @@ class SQLiteLongTermMemory(LongTermMemory):
                 SET value = excluded.value, metadata = excluded.metadata""",
                 (*scope, key, payload, attributes),
             )
+            if deadline is None:
+                db.execute(
+                    """DELETE FROM agentic_memory_expirations
+                    WHERE tenant = ? AND namespace = ? AND key = ?""",
+                    (*scope, key),
+                )
+            else:
+                db.execute(
+                    """INSERT INTO agentic_memory_expirations VALUES (?, ?, ?, ?)
+                    ON CONFLICT(tenant, namespace, key) DO UPDATE
+                    SET expires_at = excluded.expires_at""",
+                    (*scope, key, deadline),
+                )
             db.execute(
                 "DELETE FROM agentic_memory_terms WHERE tenant = ? AND namespace = ? AND key = ?",
                 (*scope, key),
@@ -164,8 +195,10 @@ class SQLiteLongTermMemory(LongTermMemory):
             rows = db.execute(
                 """SELECT r.key, r.value, r.metadata, v.vector FROM agentic_memory_vectors AS v
                 JOIN agentic_memory_records AS r USING (tenant, namespace, key)
-                WHERE v.tenant = ? AND v.namespace = ? AND v.model_id = ? AND v.dimensions = ?""",
-                (*scope, embedding.model_id, embedding.dimensions),
+                LEFT JOIN agentic_memory_expirations AS e USING (tenant, namespace, key)
+                WHERE v.tenant = ? AND v.namespace = ? AND v.model_id = ? AND v.dimensions = ?
+                    AND (e.expires_at IS NULL OR e.expires_at > ?)""",
+                (*scope, embedding.model_id, embedding.dimensions, time()),
             )
 
             def matches():
@@ -194,17 +227,39 @@ class SQLiteLongTermMemory(LongTermMemory):
         with self._connect() as db:
             rows = db.execute(
                 f"""SELECT r.key, r.value, r.metadata FROM (
-                    SELECT key, count(*) AS score FROM agentic_memory_terms
-                    WHERE tenant = ? AND namespace = ? AND term IN ({placeholders})
-                    GROUP BY key ORDER BY score DESC, key ASC LIMIT ?
+                    SELECT t.key, count(*) AS score FROM agentic_memory_terms AS t
+                    LEFT JOIN agentic_memory_expirations AS e USING (tenant, namespace, key)
+                    WHERE t.tenant = ? AND t.namespace = ? AND t.term IN ({placeholders})
+                        AND (e.expires_at IS NULL OR e.expires_at > ?)
+                    GROUP BY t.key ORDER BY score DESC, t.key ASC LIMIT ?
                 ) AS matches JOIN agentic_memory_records AS r
                     ON r.tenant = ? AND r.namespace = ? AND r.key = matches.key
                 ORDER BY matches.score DESC, r.key ASC""",
-                (*scope, *terms, limit, *scope),
+                (*scope, *terms, time(), limit, *scope),
             )
             return [
                 MemoryRecord(key, json.loads(value), json.loads(meta)) for key, value, meta in rows
             ]
+
+    async def prune(self, *, limit: int = 1_000) -> int:
+        """Delete up to limit expired records in the current scope and return the count."""
+        scope = self._scope()
+        if type(limit) is not int or not 1 <= limit <= 2**63 - 1:
+            raise ValueError("limit must be a positive SQLite integer")
+        return await await_session_mutation(asyncio.to_thread(self._prune, scope, limit))
+
+    def _prune(self, scope: tuple[str, str], limit: int) -> int:
+        with self._connect() as db:
+            cursor = db.execute(
+                """DELETE FROM agentic_memory_records WHERE tenant = ? AND namespace = ?
+                AND key IN (
+                    SELECT e.key FROM agentic_memory_expirations AS e
+                    WHERE e.tenant = ? AND e.namespace = ? AND e.expires_at <= ?
+                    ORDER BY e.expires_at, e.key LIMIT ?
+                )""",
+                (*scope, *scope, time(), limit),
+            )
+            return cursor.rowcount
 
     async def delete(self, key: str) -> bool:
         scope = self._scope()

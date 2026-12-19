@@ -269,6 +269,8 @@ async with Runner.run_streamed(agent, 'Summarize the report') as run:
 
 ## Tool Scheduling
 
+For on-demand procedure loading through the tool registry, see [Local Agent Skills](docs/skills.md).
+
 Tools run in model order by default. Set `max_parallel_tools=3` on `run()` or
 `run_streamed()` only when tools, the executor, and their shared context are
 safe to use concurrently. The runner authorizes the whole eligible batch

@@ -28,6 +28,27 @@ cannot be used inside a tenant scope. Keep the database outside the repository
 with restricted filesystem permissions, and store only records authorized for
 disclosure to the tenant's users and model provider.
 
+### Expiration and Cleanup
+
+Pass a timezone-aware `datetime` as `expires_at` when storing a record. Both
+search modes exclude the record at or after that instant. Existing records
+without an expiration remain searchable. Re-storing a key without an
+expiration clears its previous deadline.
+
+```python
+from datetime import datetime, timedelta, timezone
+
+deadline = datetime.now(timezone.utc) + timedelta(days=7)
+await memory.store("delivery", "Standard delivery takes three days.", expires_at=deadline)
+removed = await memory.prune(limit=100)
+```
+
+Call `prune` from your maintenance job inside the appropriate tenant scope.
+Each call deletes up to `limit` expired records from that store's tenant and
+namespace, earliest expiration first. It returns the number of records deleted
+and removes their term and vector entries in the same transaction. Existing
+SQLite files gain the expiration table on first use.
+
 ### Semantic Retrieval
 
 Inject a local embedding callback into the same memory store. The callback can
@@ -54,6 +75,33 @@ record has one current vector. Re-storing through a lexical instance removes any
 previous vector while retaining lexical search. Callback failures propagate and
 leave existing records intact. Use a custom HTTP runtime factory to enable this
 mode in the service.
+
+### Per-Turn Retrieval
+
+Use `MemoryRetrieval` with `ContextPlugin` to choose a search query before each
+model turn, including turns after tool calls. The callback may be synchronous
+or asynchronous. It receives the run context and the projected conversation.
+Treat its messages as read-only and return `None` or blank text to skip lookup.
+
+```python
+from agentic import AgentRuntime, ContextPlugin, MemoryRetrieval
+
+def query(scope, messages):
+    if messages and messages[-1].role == "tool":
+        return "shipping policy"
+    return None
+
+retrieval = MemoryRetrieval(memory, query, limit=3, max_chars=1200)
+runtime = AgentRuntime(agent, plugins=[ContextPlugin(retrieval)])
+```
+
+Pass `builder=` to wrap a custom context builder. Retrieval inserts a reference
+message ahead of the current exchange. Results are limited by record count and
+character count, and oversized values are skipped. `ContextBudget` still
+applies to the final model request. Retrieval leaves stored history intact.
+Query or storage errors propagate before the model call. For authenticated
+services, construct the store in the verified tenant scope and choose which
+conversation data the query callback may send to the memory backend.
 
 ## Run Locally
 

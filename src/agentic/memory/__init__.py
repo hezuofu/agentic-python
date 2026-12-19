@@ -14,7 +14,13 @@ if TYPE_CHECKING:
 
 from . import session as util
 from .embedding import MemoryEmbedding
-from .long_term import ContextCompressor, InMemoryLongTermMemory, LongTermMemory, MemoryPlugin
+from .long_term import (
+    CompactionEvent,
+    ContextCompressor,
+    InMemoryLongTermMemory,
+    LongTermMemory,
+    MemoryPlugin,
+)
 from .session import (
     InMemorySession,
     Session,
@@ -27,6 +33,7 @@ from .session import (
 )
 from .sqlite_memory import SQLiteLongTermMemory
 from .sqlite_session import SQLiteSession
+from .summarizer import ModelHistorySummarizer
 
 _alias_modules(__name__, util=util, session_settings=util)
 __all__ = [
@@ -45,7 +52,14 @@ __all__ = [
 ]
 
 
-__all__ += ["MemoryPlugin", "InMemoryLongTermMemory", "ContextCompressor", "LongTermMemory"]
+__all__ += [
+    "CompactionEvent",
+    "MemoryPlugin",
+    "InMemoryLongTermMemory",
+    "ContextCompressor",
+    "ModelHistorySummarizer",
+    "LongTermMemory",
+]
 
 
 @dataclass(frozen=True, slots=True)

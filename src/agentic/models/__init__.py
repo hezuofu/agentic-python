@@ -9,6 +9,10 @@ from typing import TYPE_CHECKING, Any, Protocol
 from ..agent import Message, Model, ModelResponse, ModelRouter, ModelTextDelta, ScriptedModel
 from ..contracts import Registry
 from ..util import _alias_modules
+from .cache import CachedModel
+from .circuit_breaker import CircuitBreakerModel, ModelCircuitOpen
+from .concurrency import ConcurrencyLimitedModel, ModelCapacityExceeded
+from .fallback import FallbackModel, ModelEndpointError
 from .http import ChatCompletionsHTTPModel
 from .output_schema import StructuredOutputModel
 
@@ -18,6 +22,13 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Model",
+    "CachedModel",
+    "CircuitBreakerModel",
+    "ConcurrencyLimitedModel",
+    "ModelCapacityExceeded",
+    "ModelCircuitOpen",
+    "FallbackModel",
+    "ModelEndpointError",
     "ModelResponse",
     "StreamingModel",
     "ModelProvider",

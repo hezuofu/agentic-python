@@ -78,6 +78,9 @@ mcp = [
 otel = [
     { name = "opentelemetry-sdk" },
 ]
+skills = [
+    { name = "pyyaml" },
+]
 temporal = [
     { name = "temporalio" },
 ]
@@ -102,6 +105,7 @@ test = [
     { name = "httpx" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -121,13 +125,14 @@ requires-dist = [
     { name = "protobuf", marker = "extra == 'a2a'", specifier = ">=5.29.6,!=6.30.*,!=6.31.*,!=6.32.*,!=6.33.0.*,!=6.33.1.*,!=6.33.2.*,!=6.33.3.*,!=6.33.4.*" },
     { name = "pydantic", specifier = ">=2.12.2,<3" },
     { name = "python-dotenv", marker = "extra == 'api'", specifier = ">=1,<2" },
+    { name = "pyyaml", marker = "extra == 'skills'", specifier = ">=6,<7" },
     { name = "referencing", specifier = ">=0.30,<1" },
     { name = "temporalio", marker = "extra == 'temporal'", specifier = "==1.34.0" },
     { name = "typing-extensions", specifier = ">=4.12.2,<5" },
     { name = "uvicorn", marker = "extra == 'api'", specifier = ">=0.30,<1" },
     { name = "websockets", marker = "extra == 'voice'" },
 ]
-provides-extras = ["otel", "api", "mcp", "voice", "a2a", "docker", "temporal"]
+provides-extras = ["otel", "api", "mcp", "voice", "a2a", "docker", "temporal", "skills"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -140,6 +145,7 @@ test = [
     { name = "httpx", specifier = ">=0.28.1,<1" },
     { name = "pytest", specifier = ">=8.3,<10" },
     { name = "pytest-asyncio", specifier = ">=0.26,<2" },
+    { name = "pyyaml", specifier = ">=6,<7" },
 ]
 
 [[package]]

@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ..agent import Message
@@ -48,6 +48,16 @@ class InMemoryLongTermMemory(LongTermMemory):
         return [r for r in ranked if words & set(str(r.value).lower().split())][:limit]
 
 
+@dataclass(frozen=True, slots=True)
+class CompactionEvent:
+    """Content-free compaction metadata. Summary length is set after compaction."""
+
+    input_messages: int
+    covered_messages: int
+    projected_messages: int
+    summary_chars: int | None = None
+
+
 class ContextCompressor:
     """Replace older exchanges with a bounded, model-facing summary."""
 
@@ -57,6 +67,8 @@ class ContextCompressor:
         *,
         max_summary_chars: int = 2_000,
         summarizer: Callable[[list[Message]], str | Awaitable[str]] | None = None,
+        before_compaction: Callable[[CompactionEvent], bool | Awaitable[bool]] | None = None,
+        after_compaction: Callable[[CompactionEvent], None | Awaitable[None]] | None = None,
     ):
         if type(max_messages) is not int or max_messages < 1:
             raise ValueError("max_messages must be a positive integer")
@@ -64,9 +76,15 @@ class ContextCompressor:
             raise ValueError("max_summary_chars must be a positive integer")
         if summarizer is not None and not callable(summarizer):
             raise TypeError("summarizer must be callable")
+        if before_compaction is not None and not callable(before_compaction):
+            raise TypeError("before_compaction must be callable")
+        if after_compaction is not None and not callable(after_compaction):
+            raise TypeError("after_compaction must be callable")
         self.max_messages = max_messages
         self.max_summary_chars = max_summary_chars
         self.summarizer = summarizer
+        self.before_compaction = before_compaction
+        self.after_compaction = after_compaction
 
     @staticmethod
     def _pinned(message: Message) -> bool:
@@ -100,6 +118,15 @@ class ContextCompressor:
         if covered < 2:
             return list(messages)
 
+        event = CompactionEvent(len(messages), covered, len(messages) - covered + 1)
+        if self.before_compaction is not None:
+            decision = self.before_compaction(event)
+            approved = await decision if inspect.isawaitable(decision) else decision
+            if type(approved) is not bool:
+                raise TypeError("before_compaction must return a bool")
+            if not approved:
+                return list(messages)
+
         build_summary = self.summarizer if summarizer is None else summarizer
         if build_summary is None:
             summary = self._excerpt(old)
@@ -110,15 +137,21 @@ class ContextCompressor:
             summary = await value if inspect.isawaitable(value) else value
             if not isinstance(summary, str):
                 raise TypeError("summarizer must return text")
-        return [
+        body = summary[: self.max_summary_chars]
+        result = [
             *pinned,
             Message(
                 "user",
-                f"Conversation summary ({covered} messages):\n{summary[: self.max_summary_chars]}",
+                f"Conversation summary ({covered} messages):\n{body}",
                 metadata={"context_memory": True},
             ),
             *messages[cut:],
         ]
+        if self.after_compaction is not None:
+            notification = self.after_compaction(replace(event, summary_chars=len(body)))
+            if inspect.isawaitable(notification):
+                await notification
+        return result
 
     def _excerpt(self, messages: list[Message]) -> str:
         lines: list[str] = []

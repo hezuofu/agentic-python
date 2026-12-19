@@ -7,7 +7,10 @@ nav:
   - Local Long-Term Memory: memory.md
   - Docker Workspaces: docker.md
   - Stream an Agent Run: streaming.md
+  - Model Failover: model-failover.md
+  - Local Model Cache: model-cache.md
   - Tool Scheduling: scheduling.md
+  - Local Agent Skills: skills.md
   - Isolated Subagents: subagents.md
   - Conversation History Compaction: compaction.md
   - Model Request Context Budget: budget.md

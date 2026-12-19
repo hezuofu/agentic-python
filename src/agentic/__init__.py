@@ -18,6 +18,7 @@ from .agent import (
     ToolCall,
     handoff,
 )
+from .background import BackgroundAgentRun, BackgroundAgentRuns, BackgroundCapacityError
 from .checkpoints import RunCheckpoint, RunCheckpointError, SQLiteRunCheckpointStore
 from .context_budget import ContextBudget, ContextBudgetExceeded, RequestTokenCounter
 from .contracts import (
@@ -75,6 +76,7 @@ from .mcp import (
 from .memory import (
     InMemorySession,
     MemoryEmbedding,
+    ModelHistorySummarizer,
     Session,
     SessionPlugin,
     SessionSettings,
@@ -83,6 +85,7 @@ from .memory import (
     session as session,
 )
 from .memory.long_term import (
+    CompactionEvent,
     ContextCompressor,
     InMemoryLongTermMemory,
     LongTermMemory,
@@ -91,10 +94,17 @@ from .memory.long_term import (
     MemorySummary,
 )
 from .models import (
+    CachedModel,
     CallableModel,
     ChatCompletionsHTTPModel,
+    CircuitBreakerModel,
+    ConcurrencyLimitedModel,
+    FallbackModel,
     Model,
     ModelCapabilities,
+    ModelCapacityExceeded,
+    ModelCircuitOpen,
+    ModelEndpointError,
     ModelPlugin,
     ModelProvider,
     ModelRegistry,
@@ -105,6 +115,7 @@ from .models import (
     ScriptedModel,
     StreamingModel,
 )
+from .orchestration import AgentTask, AgentTaskOutcome, ParallelAgents
 from .policies import (
     GuardrailFunctionOutput,
     GuardrailTripwireTriggered,
@@ -138,6 +149,7 @@ from .result import (
     ToolCallItem,
     ToolCallOutputItem,
 )
+from .retrieval import MemoryRetrieval, RetrievalQuery
 from .runner import (
     ContextBuilder,
     ContextWindow,
@@ -161,6 +173,7 @@ from .runtime import (
     RuntimePlugin,
 )
 from .sandbox import CommandResult, LocalSandbox, Workspace, WorkspaceToolProvider
+from .skills import LocalSkillCatalog, SkillError, SkillMetadata
 from .subagents import SubagentApprovalRequired, SubagentDepthError
 from .testing import (
     CallableEvaluator,
@@ -241,6 +254,9 @@ _aliases = (
 _alias_modules(__name__, **{name: globals()[name] for name in _aliases})
 
 __all__ = [
+    "LocalSkillCatalog",
+    "SkillError",
+    "SkillMetadata",
     "RunCheckpoint",
     "RunCheckpointError",
     "SQLiteRunCheckpointStore",
@@ -283,13 +299,27 @@ __all__ = [
     "AuditEvent",
     "AuditLogger",
     "BudgetExceeded",
+    "AgentTask",
+    "AgentTaskOutcome",
+    "BackgroundAgentRun",
+    "BackgroundAgentRuns",
+    "BackgroundCapacityError",
+    "ParallelAgents",
     "SubagentApprovalRequired",
     "SubagentDepthError",
     "BudgetManager",
     "CallableEvaluator",
     "CallableModel",
     "ChatCompletionsHTTPModel",
+    "CircuitBreakerModel",
+    "ConcurrencyLimitedModel",
+    "ModelCapacityExceeded",
+    "ModelCircuitOpen",
+    "CachedModel",
+    "FallbackModel",
+    "ModelEndpointError",
     "CommandResult",
+    "CompactionEvent",
     "ContextCompressor",
     "EvaluationCase",
     "EvaluationGateError",
@@ -330,8 +360,11 @@ __all__ = [
     "MCPRegistry",
     "MCPTool",
     "MemoryPlugin",
+    "MemoryRetrieval",
+    "RetrievalQuery",
     "MemoryRecord",
     "MemorySummary",
+    "ModelHistorySummarizer",
     "Message",
     "MessageOutputItem",
     "Model",
