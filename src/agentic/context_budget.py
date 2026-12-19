@@ -55,6 +55,11 @@ def _byte_estimate(model, messages, tools, *, system):
                 for message in messages
             ],
             "tools": tools,
+            **(
+                {"response_format": response_format}
+                if (response_format := getattr(model, "response_format", None)) is not None
+                else {}
+            ),
         }
     )
 

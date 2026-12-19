@@ -39,7 +39,12 @@ async def test_http_model_exports_gen_ai_spans_and_histograms(monkeypatch, strea
     processor = OTelProcessor(otel, meter=meters.get_meter(__name__))
     tracer = Tracer([processor])
     metadata = {"model": "actual-model", "id": "response-1"}
-    usage = {"prompt_tokens": 12, "completion_tokens": 0}
+    usage = {
+        "prompt_tokens": 12,
+        "completion_tokens": 3,
+        "prompt_tokens_details": {"cached_tokens": 5},
+        "completion_tokens_details": {"reasoning_tokens": 2},
+    }
     if streamed:
         frames = [
             {**metadata, "choices": [{"delta": {"content": "private reply"}}]},
@@ -99,7 +104,9 @@ async def test_http_model_exports_gen_ai_spans_and_histograms(monkeypatch, strea
             "gen_ai.response.model": "actual-model",
             "gen_ai.response.finish_reasons": ("stop",),
             "gen_ai.usage.input_tokens": 12,
-            "gen_ai.usage.output_tokens": 0,
+            "gen_ai.usage.output_tokens": 3,
+            "gen_ai.usage.cache_read.input_tokens": 5,
+            "gen_ai.usage.reasoning.output_tokens": 2,
         }
         assert "private" not in repr(tracer.export())
         data = {
@@ -112,7 +119,7 @@ async def test_http_model_exports_gen_ai_spans_and_histograms(monkeypatch, strea
         points = data["gen_ai.client.token.usage"]
         assert {p.attributes["gen_ai.token.type"]: p.sum for p in points} == {
             "input": 12,
-            "output": 0,
+            "output": 3,
         }
         assert all("gen_ai.response.id" not in p.attributes for p in points)
     finally:

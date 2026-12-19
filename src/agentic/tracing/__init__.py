@@ -190,6 +190,13 @@ async def _trace_model_call(tracer, config, model, call, *args, **kwargs):
                 reported = isinstance(usage, dict) or key in getattr(usage, "reported_tokens", ())
                 if type(count) is int and (count > 0 or (count == 0 and reported)):
                     span.attributes[f"gen_ai.usage.{key}"] = count
+            for key, attribute in (
+                ("cached_input_tokens", "gen_ai.usage.cache_read.input_tokens"),
+                ("reasoning_output_tokens", "gen_ai.usage.reasoning.output_tokens"),
+            ):
+                count = usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
+                if type(count) is int and count > 0:
+                    span.attributes[attribute] = count
         return response
 
 

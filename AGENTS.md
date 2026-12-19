@@ -19,10 +19,18 @@ Python 3.10 or newer is required. Run these commands from the repository root:
 
 Use four-space indentation, `snake_case` for modules and functions, and `PascalCase` for classes. Follow Ruff's 100-character line length and keep code compatible with Python 3.10. Preserve the separation between the framework and the API layer.
 
+## Design Principles
+
+- **Object-oriented:** Use classes to encapsulate state, behavior, and resource lifecycles. Define dependencies through explicit interfaces and prefer composition over inheritance. Keep stateless helpers as functions.
+- **Modular:** Give each module a clear responsibility and a small public API. Keep dependency direction explicit and avoid circular imports and coupling to implementation details.
+- **Plugin-based:** Put optional integrations and replaceable behavior behind existing extension points such as `RuntimePlugin`, `RuntimeComponents`, or `ToolProvider`. Inject or register implementations explicitly; keep provider-specific code out of `Runner`.
+
 ## Testing and Delivery
 
 Name files `test_*.py` and test functions `test_*`. Pytest runs async tests through `pytest-asyncio` in auto mode. Add deterministic regression tests for changed behavior and failure paths without requiring live provider credentials. Coverage is configured for both packages, with no numeric minimum. For module changes, define acceptance criteria up front and verify the full requested scope, including integration, error handling, tests, and documentation where applicable. Report any criteria you could not verify.
 
 ## Commits and Pull Requests
 
-Use short, imperative commit subjects, such as `Organize src into api and agentic packages`. In pull requests, summarize the change, link related issues when available, and report verification commands and results. Include screenshots for visible UI changes.
+Use a short, imperative subject and a detailed body for every commit. Record what changed and where, why it changed, and any behavior, compatibility, or configuration impact. Include verification commands and results, and state what was not verified. Do not rely on the subject alone.
+
+In pull requests, summarize the change, link related issues when available, and report verification commands and results. Include screenshots for visible UI changes.

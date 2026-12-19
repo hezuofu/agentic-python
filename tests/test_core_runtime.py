@@ -296,8 +296,8 @@ def test_memory_plugin_history():
     store = InMemoryLongTermMemory()
     history = [
         Message("user", "old"),
-        Message("assistant", "call"),
-        Message("tool", "value"),
+        Message("assistant", "old answer"),
+        Message("user", "recent"),
         Message("assistant", "last"),
     ]
     run(session.add_items(history))
@@ -305,11 +305,12 @@ def test_memory_plugin_history():
     run(store.store("b", "unrelated"))
 
     def generate(messages, tools, *, system):
-        assert len(messages) == 4
-        assert "Conversation summary (3 messages)" in messages[0].content
-        assert messages[1].content == "last"
-        assert "blue bicycle" in messages[2].content and "unrelated" not in messages[2].content
-        assert messages[3].content == "bicycle"
+        summary, recent, last, reference, query = messages
+        assert "Conversation summary (2 messages)" in summary.content
+        assert "old answer" in summary.content
+        assert [recent, last] == history[2:]
+        assert "blue bicycle" in reference.content and "unrelated" not in reference.content
+        assert query.content == "bicycle"
         return ModelResponse(text="blue")
 
     agent = Agent("memory", model=CallableModel(generate))

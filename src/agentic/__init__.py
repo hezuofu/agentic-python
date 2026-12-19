@@ -74,9 +74,11 @@ from .mcp import (
 )
 from .memory import (
     InMemorySession,
+    MemoryEmbedding,
     Session,
     SessionPlugin,
     SessionSettings,
+    SQLiteLongTermMemory,
     SQLiteSession,
     session as session,
 )
@@ -174,6 +176,8 @@ from .testing import (
     JudgeEvaluationError,
     JudgeVerdict,
     LLMJudgeEvaluator,
+    TrajectoryEvaluator,
+    TrajectoryStep,
 )
 from .tools import (
     DefaultToolAccess,
@@ -295,6 +299,8 @@ __all__ = [
     "JudgeEvaluationError",
     "JudgeVerdict",
     "LLMJudgeEvaluator",
+    "TrajectoryEvaluator",
+    "TrajectoryStep",
     "MCPToolProvider",
     "MCPRemoteToolError",
     "streamable_http_mcp_client",
@@ -387,6 +393,8 @@ __all__ = [
     "current_tool_context",
     "RuntimeConfig",
     "RuntimePlugin",
+    "SQLiteLongTermMemory",
+    "MemoryEmbedding",
     "SQLiteSession",
     "ScriptedModel",
     "StreamingModel",

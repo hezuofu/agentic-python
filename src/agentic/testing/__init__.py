@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from ..agent import ScriptedModel
 from ..runtime import RunEngine
 from .judge import JudgeEvaluationError, JudgeVerdict, LLMJudgeEvaluator
+from .trajectory import TrajectoryEvaluator, TrajectoryStep
 
 if TYPE_CHECKING:
     from ..runner import RunResult
@@ -28,6 +29,8 @@ __all__ = [
     "JudgeEvaluationError",
     "JudgeVerdict",
     "LLMJudgeEvaluator",
+    "TrajectoryEvaluator",
+    "TrajectoryStep",
 ]
 
 

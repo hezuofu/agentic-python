@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .contracts import RetryStrategy
+from .exceptions import ModelRefusalError
 
 if TYPE_CHECKING:
     from .runtime import RunInvocation, RunNext, RunResult
@@ -91,7 +92,7 @@ class RetryPolicy:
             try:
                 result = fn(*args, **kwargs)
                 return await result if inspect.isawaitable(result) else result
-            except (PermissionError, asyncio.CancelledError):
+            except (PermissionError, ModelRefusalError, asyncio.CancelledError):
                 raise
             except self.retry_exceptions:
                 if attempt >= self.max_retries:

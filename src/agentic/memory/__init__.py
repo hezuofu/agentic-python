@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from ..runtime import RunInvocation, RunNext
 
 from . import session as util
+from .embedding import MemoryEmbedding
 from .long_term import ContextCompressor, InMemoryLongTermMemory, LongTermMemory, MemoryPlugin
 from .session import (
     InMemorySession,
@@ -24,17 +25,20 @@ from .session import (
     coerce_session_settings,
     resolve_session_limit,
 )
+from .sqlite_memory import SQLiteLongTermMemory
 from .sqlite_session import SQLiteSession
 
 _alias_modules(__name__, util=util, session_settings=util)
 __all__ = [
     "InMemorySession",
+    "MemoryEmbedding",
     "Session",
     "SessionPlugin",
     "SessionABC",
     "SessionSettings",
     "SessionInputCallback",
     "SQLiteSession",
+    "SQLiteLongTermMemory",
     "await_session_mutation",
     "coerce_session_settings",
     "resolve_session_limit",

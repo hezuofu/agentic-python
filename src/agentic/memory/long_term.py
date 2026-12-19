@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import inspect
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,32 +49,95 @@ class InMemoryLongTermMemory(LongTermMemory):
 
 
 class ContextCompressor:
-    def __init__(self, max_messages=80):
-        if max_messages < 1:
-            raise ValueError("max_messages must be positive")
-        self.max_messages = max_messages
+    """Replace older exchanges with a bounded, model-facing summary."""
 
-    async def compress(self, messages, *, summarizer=None):
+    def __init__(
+        self,
+        max_messages: int = 80,
+        *,
+        max_summary_chars: int = 2_000,
+        summarizer: Callable[[list[Message]], str | Awaitable[str]] | None = None,
+    ):
+        if type(max_messages) is not int or max_messages < 1:
+            raise ValueError("max_messages must be a positive integer")
+        if type(max_summary_chars) is not int or max_summary_chars < 1:
+            raise ValueError("max_summary_chars must be a positive integer")
+        if summarizer is not None and not callable(summarizer):
+            raise TypeError("summarizer must be callable")
+        self.max_messages = max_messages
+        self.max_summary_chars = max_summary_chars
+        self.summarizer = summarizer
+
+    @staticmethod
+    def _pinned(message: Message) -> bool:
+        return message.role == "system" or (
+            message.role == "user" and bool(message.metadata.get("context_memory"))
+        )
+
+    async def compress(
+        self,
+        messages: list[Message],
+        *,
+        summarizer: Callable[[list[Message]], str | Awaitable[str]] | None = None,
+    ) -> list[Message]:
         if len(messages) <= self.max_messages:
             return list(messages)
-        cut = len(messages) - self.max_messages + 1
-        while cut < len(messages) and messages[cut].role == "tool":
-            cut += 1
-        old = messages[:cut]
-        if summarizer:
-            summary = summarizer(old)
-            import inspect
 
-            summary = await summary if inspect.isawaitable(summary) else summary
+        old: list[Message] = []
+        pinned: list[Message] = []
+        cut = 0
+        # Only cut immediately before a real user message, never inside an exchange.
+        for i, message in enumerate(messages):
+            if message.role != "user" or self._pinned(message):
+                continue
+            for item in messages[cut:i]:
+                (pinned if self._pinned(item) else old).append(item)
+            cut = i
+            if len(old) >= 2 and len(messages) - len(old) + 1 <= self.max_messages:
+                break
+
+        covered = len(old)
+        if covered < 2:
+            return list(messages)
+
+        build_summary = self.summarizer if summarizer is None else summarizer
+        if build_summary is None:
+            summary = self._excerpt(old)
         else:
-            summary = "\n".join(f"{m.role}: {str(m.content)[:500]}" for m in old)
+            if not callable(build_summary):
+                raise TypeError("summarizer must be callable")
+            value = build_summary(old)
+            summary = await value if inspect.isawaitable(value) else value
+            if not isinstance(summary, str):
+                raise TypeError("summarizer must return text")
         return [
+            *pinned,
             Message(
                 "user",
-                f"Conversation summary ({cut} messages):\n{summary}",
+                f"Conversation summary ({covered} messages):\n{summary[: self.max_summary_chars]}",
                 metadata={"context_memory": True},
-            )
-        ] + list(messages[cut:])
+            ),
+            *messages[cut:],
+        ]
+
+    def _excerpt(self, messages: list[Message]) -> str:
+        lines: list[str] = []
+        remaining = self.max_summary_chars
+        for message in messages:
+            if message.role == "tool":
+                content = "[tool output omitted]"
+            elif isinstance(message.content, str):
+                content = message.content[:500]
+            elif message.content is None:
+                continue
+            else:
+                content = "[non-text content omitted]"
+            line = f"{message.role}: {content}"[:remaining]
+            lines.append(line)
+            remaining -= len(line) + 1
+            if remaining <= 0:
+                break
+        return "\n".join(lines)
 
 
 @dataclass(frozen=True, slots=True)

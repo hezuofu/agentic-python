@@ -10,6 +10,7 @@ from ..agent import Message, Model, ModelResponse, ModelRouter, ModelTextDelta, 
 from ..contracts import Registry
 from ..util import _alias_modules
 from .http import ChatCompletionsHTTPModel
+from .output_schema import StructuredOutputModel
 
 if TYPE_CHECKING:
     from ..runner import RunResult
@@ -30,6 +31,7 @@ __all__ = [
     "CallableModel",
     "ScriptedModel",
     "ChatCompletionsHTTPModel",
+    "StructuredOutputModel",
 ]
 
 

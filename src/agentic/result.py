@@ -10,9 +10,12 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeAlias
 
+from jsonschema import Draft202012Validator
 from pydantic import TypeAdapter, ValidationError
+from referencing import Registry
 
-from .agent import Agent, Message, ModelResponse as ModelResponse, ToolCall
+from .agent import Agent, Message, Model, ModelResponse as ModelResponse, ToolCall
+from .models.output_schema import StructuredOutputModel, strict_output_schema
 from .tools import RunContext
 
 if TYPE_CHECKING:
@@ -31,18 +34,39 @@ class OutputCodec(Protocol):
 
 
 class JsonOutput:
-    def __init__(self, output_type: Any):
+    def __init__(self, output_type: Any, *, native: bool = False):
         self.adapter = TypeAdapter(output_type)
-        self.schema = json.dumps(self.adapter.json_schema(), ensure_ascii=False)
+        schema = self.adapter.json_schema()
+        self.schema = json.dumps(schema, ensure_ascii=False)
+        self._native_schema = strict_output_schema(schema) if native else None
+        self._native_validator = (
+            Draft202012Validator(self._native_schema, registry=Registry())
+            if self._native_schema is not None
+            else None
+        )
 
     def instructions(self, scope: RunContext) -> str:
+        if self._native_schema is not None:
+            return "Return the final answer as JSON matching the requested output schema."
         return "Return the final answer as JSON matching this schema: " + self.schema
+
+    def bind_model(self, model: Model) -> Model:
+        if self._native_schema is None:
+            return model
+        if not isinstance(model, StructuredOutputModel):
+            raise TypeError("Native JSON output requires a model supporting with_output_schema")
+        return model.with_output_schema(deepcopy(self._native_schema))
 
     def parse(self, scope: RunContext, text: str) -> Any:
         try:
-            return self.adapter.validate_json(text, strict=True)
+            parsed = self.adapter.validate_json(text, strict=True)
         except ValidationError as exc:
             raise OutputValidationError("Answer does not match the JSON schema") from exc
+        if self._native_validator is not None and not self._native_validator.is_valid(
+            json.loads(text)
+        ):
+            raise OutputValidationError("Answer does not match the native JSON schema")
+        return parsed
 
 
 @dataclass(frozen=True, slots=True)

@@ -43,8 +43,12 @@ def record(value: str) -> str:
 
 async def main():
     calls = [ToolCall('record', {'value': name}, name) for name in ('first', 'second', 'third')]
-    initial = ModelResponse(tool_calls=calls)
-    model = ScriptedModel([initial] if mode == 'start' else [ModelResponse(text='done')])
+    initial = ModelResponse(tool_calls=calls, usage={'input_tokens': 4, 'cached_input_tokens': 2})
+    final = ModelResponse(text='done', usage={
+        'input_tokens': 5, 'output_tokens': 2,
+        'cached_input_tokens': 3, 'reasoning_output_tokens': 1,
+    })
+    model = ScriptedModel([initial if mode == 'start' else final])
     agent = Agent('worker', tools=[record], model=model)
     store = SQLiteRunCheckpointStore(db, revision='v1')
     if mode == 'start':
@@ -58,6 +62,9 @@ async def main():
         print(result.state.pending_approvals[0]['request'].id)
     else:
         assert result.usage['tool_calls'] == 3
+        assert result.usage['input_tokens'] == 9 and result.usage['output_tokens'] == 2
+        assert result.usage['cached_input_tokens'] == 5
+        assert result.usage['reasoning_output_tokens'] == 1
         assert [m.content for m in result.state.history if m.role == 'tool'] == [
             'first', 'second', 'third'
         ]

@@ -436,6 +436,10 @@ class Runner:
             finally:
                 state.usage["input_tokens"] = budget.input
                 state.usage["output_tokens"] = budget.output
+                for key in ("cached_input_tokens", "reasoning_output_tokens"):
+                    count = usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
+                    if type(count) is int and count >= 0:
+                        state.usage[key] = state.usage.get(key, 0) + count
                 if _account_parent_usage is not None:
                     _account_parent_usage(usage)
 
@@ -538,6 +542,9 @@ class Runner:
                     codec = output_codec if output_codec is not None else current.output_codec
                     system = prompt.system
                     if codec is not None:
+                        bind_model = getattr(codec, "bind_model", None)
+                        if callable(bind_model):
+                            active_model = bind_model(active_model)
                         hint = codec.instructions(scope)
                         if inspect.isawaitable(hint):
                             hint = await hint

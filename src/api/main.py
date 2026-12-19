@@ -4,12 +4,14 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager, nullcontext
+from functools import partial
 from typing import Annotated
 from uuid import uuid4
 
-from anyio import CancelScope, create_task_group
+from anyio import CancelScope, create_task_group, current_time, fail_after
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -17,11 +19,22 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 from starlette.types import Receive, Scope, Send
 
-from agentic import Agent, AgentRuntime, ModelTextDelta, RawResponsesStreamEvent, RunResult
+from agentic import (
+    Agent,
+    AgentRuntime,
+    ContextBudget,
+    ContextBudgetExceeded,
+    ModelTextDelta,
+    RawResponsesStreamEvent,
+    RunResult,
+    RuntimeComponents,
+)
+from agentic.memory import MemoryPlugin, SQLiteLongTermMemory
 from agentic.models import ChatCompletionsHTTPModel
 from agentic.tenancy import TenantAccessDenied, TenantPrincipal, tenant_scope
 
 from .auth import Authenticator, valid_bearer
+from .limits import ChatAdmissionMiddleware, ChatLimits
 
 logger = logging.getLogger(__name__)
 _bearer = HTTPBearer(auto_error=False)
@@ -103,6 +116,8 @@ def _error(exc: Exception, run_id: str) -> tuple[int, ChatError]:
         return 403, ChatError(code="forbidden", run_id=run_id)
     if isinstance(exc, _ApprovalUnsupported):
         return 409, ChatError(code="approval_unsupported", run_id=run_id)
+    if isinstance(exc, ContextBudgetExceeded):
+        return 422, ChatError(code="context_budget_exceeded", run_id=run_id)
     if isinstance(exc, TimeoutError | asyncio.TimeoutError):
         return 504, ChatError(code="run_timeout", run_id=run_id)
     logger.warning("Chat run %s failed (%s)", run_id, type(exc).__name__)
@@ -114,8 +129,32 @@ def _frame(event: str, data: BaseModel | dict[str, object]) -> str:
     return f"event: {event}\ndata: {payload}\n\n"
 
 
-def _default_runtime() -> AgentRuntime:
-    return AgentRuntime(Agent("chat", model=ChatCompletionsHTTPModel.from_env()))
+def _context_budget_from_env() -> ContextBudget | None:
+    max_name = "AGENTIC_CONTEXT_MAX_TOKENS"
+    reserve_name = "AGENTIC_CONTEXT_RESERVE_OUTPUT_TOKENS"
+    maximum = os.getenv(max_name, "").strip()
+    reserve = os.getenv(reserve_name, "").strip()
+    if not maximum:
+        if reserve:
+            raise ValueError(f"{reserve_name} requires {max_name}")
+        return None
+    try:
+        return ContextBudget(max_tokens=int(maximum), reserve_output_tokens=int(reserve or "0"))
+    except ValueError:
+        raise ValueError(
+            f"{max_name} must be a positive integer and {reserve_name} a non-negative "
+            "integer smaller than the maximum"
+        ) from None
+
+
+def _default_runtime(context_budget: ContextBudget | None) -> AgentRuntime:
+    db_path = os.getenv("AGENTIC_MEMORY_DB_PATH", "").strip()
+    plugins = [MemoryPlugin(SQLiteLongTermMemory(db_path))] if db_path else []
+    return AgentRuntime(
+        Agent("chat", model=ChatCompletionsHTTPModel.from_env()),
+        plugins=plugins,
+        components=RuntimeComponents(context_budget=context_budget),
+    )
 
 
 def create_app(
@@ -124,6 +163,7 @@ def create_app(
     authenticate: Authenticator | None = None,
     tenant_agent: str = "chat",
     tenant_runtime_factory: Callable[[TenantPrincipal], AgentRuntime] | None = None,
+    limits: ChatLimits | None = None,
 ) -> FastAPI:
     """Create the stateless HTTP service. A factory must return a fresh runtime per request."""
     if authenticate is None and tenant_runtime_factory is not None:
@@ -132,8 +172,13 @@ def create_app(
         raise ValueError("Configure only one runtime factory")
     if authenticate is not None and (not callable(authenticate) or not tenant_agent.strip()):
         raise ValueError("Configure an authenticator and an entry agent")
-    factory = runtime_factory if runtime_factory is not None else _default_runtime
+    factory = runtime_factory
+    if factory is None and tenant_runtime_factory is None:
+        factory = partial(_default_runtime, _context_budget_from_env())
     app = FastAPI(title="Agentic Chat")
+    limits = ChatLimits.from_env() if limits is None else limits
+    app.add_middleware(ChatAdmissionMiddleware, limits=limits)
+    admission_responses = dict.fromkeys((408, 413, 503), {"model": ChatError})
 
     async def anonymous() -> TenantPrincipal | None:
         return None
@@ -150,9 +195,10 @@ def create_app(
         ):
             raise _ChatAccessError(401)
         try:
-            principal = authenticate(credentials.credentials)
-            if inspect.isawaitable(principal):
-                principal = await principal
+            with fail_after(limits.run_timeout):
+                principal = authenticate(credentials.credentials)
+                if inspect.isawaitable(principal):
+                    principal = await principal
             if principal is not None and not isinstance(principal, TenantPrincipal):
                 raise TypeError("Authenticator must return a TenantPrincipal or None")
         except Exception as exc:
@@ -173,6 +219,7 @@ def create_app(
     async def open_runtime(principal: TenantPrincipal | None):
         with tenant_scope(principal) if principal is not None else nullcontext():
             if tenant_runtime_factory is None:
+                assert factory is not None
                 runtime = factory()
             else:
                 assert principal is not None
@@ -203,15 +250,20 @@ def create_app(
     @app.post(
         "/v1/chat",
         response_model=ChatResult,
-        responses={**dict.fromkeys((409, 422, 500, 504), {"model": ChatError}), **access_responses},
+        responses={
+            **dict.fromkeys((409, 422, 500, 504), {"model": ChatError}),
+            **admission_responses,
+            **access_responses,
+        },
     )
     async def chat(
         body: ChatRequest, principal: TenantPrincipal | None = identity
     ) -> ChatResult | JSONResponse:
         run_id = uuid4().hex
         try:
-            async with open_runtime(principal) as runtime:
-                return _result(await runtime.run(body.input, run_id=run_id), run_id)
+            with fail_after(limits.run_timeout):
+                async with open_runtime(principal) as runtime:
+                    return _result(await runtime.run(body.input, run_id=run_id), run_id)
         except Exception as exc:
             status, error = _error(exc, run_id)
             return JSONResponse(error.model_dump(), status_code=status)
@@ -219,7 +271,7 @@ def create_app(
     @app.post(
         "/v1/chat/stream",
         response_class=_SSE,
-        responses={422: {"model": ChatError}, **access_responses},
+        responses={422: {"model": ChatError}, **admission_responses, **access_responses},
     )
     async def chat_stream(
         body: ChatRequest, principal: TenantPrincipal | None = identity
@@ -227,11 +279,18 @@ def create_app(
         run_id = uuid4().hex
 
         async def events() -> AsyncGenerator[str, None]:
+            deadline = current_time() + limits.run_timeout
             try:
                 async with open_runtime(principal) as runtime:
                     run = runtime.run_streamed(body.input, run_id=run_id)
                     try:
-                        async for event in run.stream_events():
+                        stream = run.stream_events()
+                        while True:
+                            try:
+                                with fail_after(deadline - current_time()):
+                                    event = await anext(stream)
+                            except StopAsyncIteration:
+                                break
                             if isinstance(event, RawResponsesStreamEvent) and isinstance(
                                 event.data, ModelTextDelta
                             ):

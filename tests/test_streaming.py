@@ -10,6 +10,7 @@ from agentic import (
     AgentRuntime,
     ApprovalDecision,
     ChatCompletionsHTTPModel,
+    Message,
     ModelResponse,
     ModelTextDelta,
     RawResponsesStreamEvent,
@@ -75,6 +76,17 @@ def sse_server():
             thread.join()
 
 
+async def test_http_stream_limits_cumulative_bytes_and_never_emits_truncated_result(sse_server):
+    model, scripts, _, _ = sse_server
+    model.max_response_bytes = 220
+    scripts.append([json.dumps(_choice({"content": "first"})), "x" * 256])
+    received = []
+    with pytest.raises(ValueError, match="exceeded max_response_bytes"):
+        async for event in model.stream([Message("user", "hi")]):
+            received.append(event)
+    assert received == [ModelTextDelta("first")]
+
+
 async def test_http_stream_delivers_first_delta_before_response_and_reassembles_tools(sse_server):
     model, scripts, release, requests = sse_server
     executions = []
@@ -107,7 +119,15 @@ async def test_http_stream_delivers_first_delta_before_response_and_reassembles_
                 ),
                 _choice({"tool_calls": [fragment(0, "1}"), fragment(1, "2}")]}),
                 _choice({}, "tool_calls"),
-                {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 2}},
+                {
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": 3,
+                        "completion_tokens": 2,
+                        "prompt_tokens_details": {"cached_tokens": 2},
+                        "completion_tokens_details": {"reasoning_tokens": 0},
+                    },
+                },
                 "[DONE]",
             ],
             [
@@ -122,7 +142,11 @@ async def test_http_stream_delivers_first_delta_before_response_and_reassembles_
     runtime = AgentRuntime(
         Agent("worker", model=model, tools=[record]), plugins=[ResultPlugin((observed.append,))]
     )
-    async with runtime.run_streamed("go", run_id="http-test") as run:
+    from agentic.governance import TokenBudget
+
+    async with runtime.run_streamed(
+        "go", run_id="http-test", token_budget=TokenBudget(max_total=12)
+    ) as run:
         events = run.stream_events()
         assert (await anext(events)).type == "agent_updated_stream_event"
         first = await asyncio.wait_for(anext(events), 3)
@@ -143,6 +167,8 @@ async def test_http_stream_delivers_first_delta_before_response_and_reassembles_
     assert deltas == ["all ", "done"]
     assert executions == [1, 2] and run.final.final_output == "all done"
     assert run.final.usage["input_tokens"] == 8 and run.final.usage["output_tokens"] == 4
+    assert run.final.usage["cached_input_tokens"] == 2
+    assert run.final.usage["reasoning_output_tokens"] == 0
     assert requests[0]["stream"] is True and requests[0]["stream_options"]["include_usage"]
     assert [m["tool_call_id"] for m in requests[1]["messages"] if m["role"] == "tool"] == [
         "call-0",

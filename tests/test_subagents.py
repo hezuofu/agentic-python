@@ -135,7 +135,12 @@ async def test_parallel_child_calls_have_fresh_context_and_shared_memory():
 
 
 async def test_usage_is_aggregated_through_nested_delegation():
-    usage = {"input_tokens": 3, "output_tokens": 2}
+    usage = {
+        "input_tokens": 3,
+        "output_tokens": 2,
+        "cached_input_tokens": 2,
+        "reasoning_output_tokens": 1,
+    }
     leaf = Agent("leaf", model=ScriptedModel([ModelResponse(text="leaf", usage=usage)]))
     middle = Agent(
         "middle",
@@ -159,6 +164,8 @@ async def test_usage_is_aggregated_through_nested_delegation():
     )
     result = await Runner.run(parent, "start")
     assert result.usage["input_tokens"] == 15 and result.usage["output_tokens"] == 10
+    assert result.usage["cached_input_tokens"] == 10
+    assert result.usage["reasoning_output_tokens"] == 5
     assert result.usage["tool_calls"] == 1
 
 

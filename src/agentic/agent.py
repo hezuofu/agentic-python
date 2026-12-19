@@ -124,6 +124,8 @@ class ModelUsage:
     input_tokens: int = 0
     output_tokens: int = 0
     reported_tokens: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)
+    cached_input_tokens: int | None = None
+    reasoning_output_tokens: int | None = None
 
     @property
     def total_tokens(self):

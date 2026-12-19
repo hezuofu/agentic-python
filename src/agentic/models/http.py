@@ -5,15 +5,19 @@ import json
 import logging
 import math
 import os
+import sys
 import urllib.error
 import urllib.request
 from collections.abc import AsyncIterator, Generator, Sequence
+from copy import copy, deepcopy
 from typing import Any
 from urllib.parse import urlsplit
 
 from ..agent import Message, ModelResponse, ModelTextDelta, ModelUsage, ToolCall
+from ..exceptions import ModelRefusalError
 
 logger = logging.getLogger("agentic_framework.models.http")
+_DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
 class ChatCompletionsHTTPModel:
@@ -30,6 +34,7 @@ class ChatCompletionsHTTPModel:
         api_key: str,
         model: str,
         timeout: float = 120.0,
+        max_response_bytes: int = _DEFAULT_MAX_RESPONSE_BYTES,
         extra_headers: dict[str, str] | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
@@ -47,6 +52,8 @@ class ChatCompletionsHTTPModel:
             raise ValueError("model must not be empty")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be a finite positive number")
+        if type(max_response_bytes) is not int or not 1 <= max_response_bytes < sys.maxsize:
+            raise ValueError("max_response_bytes must be a positive integer below sys.maxsize")
         if temperature is not None and not math.isfinite(temperature):
             raise ValueError("temperature must be finite")
         if max_tokens is not None and max_tokens <= 0:
@@ -56,6 +63,7 @@ class ChatCompletionsHTTPModel:
         self.model = model.strip()
         self.provider_name = provider_name.strip() if provider_name else None
         self.timeout = timeout
+        self.max_response_bytes = max_response_bytes
         self.extra_headers = {
             key: value
             for key, value in (extra_headers or {}).items()
@@ -64,6 +72,21 @@ class ChatCompletionsHTTPModel:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.extra_body = dict(extra_body or {})
+        self._response_format: dict[str, Any] | None = None
+
+    @property
+    def response_format(self) -> dict[str, Any] | None:
+        return deepcopy(self._response_format)
+
+    def with_output_schema(self, schema: dict[str, Any]) -> ChatCompletionsHTTPModel:
+        if "response_format" in self.extra_body:
+            raise ValueError("Native JSON output conflicts with extra_body response_format")
+        bound = copy(self)
+        bound._response_format = {
+            "type": "json_schema",
+            "json_schema": {"name": "final_output", "strict": True, "schema": deepcopy(schema)},
+        }
+        return bound
 
     def __repr__(self) -> str:
         return (
@@ -85,6 +108,9 @@ class ChatCompletionsHTTPModel:
             api_key=api_key,
             model=selected_model,
             timeout=float(os.getenv(f"{prefix}TIMEOUT", "").strip() or "120"),
+            max_response_bytes=int(
+                os.getenv(f"{prefix}MAX_RESPONSE_BYTES", "").strip() or _DEFAULT_MAX_RESPONSE_BYTES
+            ),
             temperature=float(temperature) if temperature else None,
             max_tokens=int(max_tokens) if max_tokens else None,
             provider_name=os.getenv(f"{prefix}PROVIDER_NAME"),
@@ -98,7 +124,13 @@ class ChatCompletionsHTTPModel:
         self, messages: Sequence[Message], tools=(), *, system: str | None = None
     ) -> ModelResponse:
         raw = await asyncio.to_thread(self._post, self._payload(messages, tools, system))
-        return self._parse(raw)
+        response = self._parse(raw)
+        if self._response_format is not None and response.finish_reason in {
+            "length",
+            "content_filter",
+        }:
+            raise ValueError("Native JSON output did not finish with a complete response")
+        return response
 
     def _payload(self, messages, tools, system) -> dict[str, Any]:
         wire_messages = []
@@ -125,6 +157,9 @@ class ChatCompletionsHTTPModel:
         if tools:
             payload["tools"] = [self._normalize_tool_schema(tool) for tool in tools]
         reserved = {"model", "messages", "tools", "stream"}
+        if self._response_format is not None:
+            reserved.add("response_format")
+            payload["response_format"] = self.response_format
         overlap = reserved.intersection(self.extra_body)
         if overlap:
             raise ValueError(
@@ -205,7 +240,10 @@ class ChatCompletionsHTTPModel:
 
     def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._open(payload) as response:
-            body: dict[str, Any] = json.loads(response.read().decode("utf-8"))
+            raw = response.read(self.max_response_bytes + 1)
+            if len(raw) > self.max_response_bytes:
+                raise ValueError("Model response exceeded max_response_bytes")
+            body: dict[str, Any] = json.loads(raw.decode("utf-8"))
             return body
 
     def _stream_data(self, payload: dict[str, Any]) -> Generator[str, None, None]:
@@ -213,7 +251,11 @@ class ChatCompletionsHTTPModel:
             if response.headers.get_content_type() != "text/event-stream":
                 raise ValueError("expected text/event-stream from chat-completions endpoint")
             data: list[str] = []
-            for raw_line in response:
+            remaining = self.max_response_bytes
+            while raw_line := response.readline(remaining + 1):
+                remaining -= len(raw_line)
+                if remaining < 0:
+                    raise ValueError("Model response exceeded max_response_bytes")
                 line = raw_line.decode("utf-8").rstrip("\r\n")
                 if not line:
                     if data:
@@ -246,6 +288,9 @@ class ChatCompletionsHTTPModel:
         message = choice.get("message")
         if not isinstance(message, dict):
             raise ValueError("invalid chat-completions response: choice message must be an object")
+        refusal = message.get("refusal")
+        if isinstance(refusal, str) and refusal:
+            raise ModelRefusalError(refusal)
         calls = []
         raw_calls = message.get("tool_calls") or []
         if not isinstance(raw_calls, list):
@@ -264,7 +309,9 @@ class ChatCompletionsHTTPModel:
             if not isinstance(arguments, dict):
                 raise ValueError("tool-call arguments must decode to a JSON object")
             calls.append(ToolCall(fn.get("name", ""), arguments, call.get("id", "")))
-        usage = raw.get("usage") or {}
+        usage = raw.get("usage")
+        if usage is None:
+            usage = {}
         if not isinstance(usage, dict):
             raise ValueError("invalid chat-completions response: usage must be an object")
         content = message.get("content")
@@ -272,6 +319,21 @@ class ChatCompletionsHTTPModel:
             raise ValueError(
                 "invalid chat-completions response: message content must be text or content parts"
             )
+        if isinstance(content, list):
+            text_parts: list[str] = []
+            refusal_parts: list[str] = []
+            for part in content:
+                if isinstance(part, dict):
+                    if part.get("type") == "text" and isinstance(part.get("text"), str):
+                        text_parts.append(part["text"])
+                        continue
+                    if part.get("type") == "refusal" and isinstance(part.get("refusal"), str):
+                        refusal_parts.append(part["refusal"])
+                        continue
+                raise ValueError("invalid chat-completions response: invalid content part")
+            if refusal_text := "".join(refusal_parts):
+                raise ModelRefusalError(refusal_text)
+            content = "".join(text_parts)
         prompt_tokens = usage.get("prompt_tokens", 0)
         completion_tokens = usage.get("completion_tokens", 0)
         if (
@@ -300,6 +362,12 @@ class ChatCompletionsHTTPModel:
                     )
                     if wire in usage
                 ),
+                cached_input_tokens=_parse_token_detail(
+                    usage, "prompt_tokens_details", "cached_tokens", prompt_tokens
+                ),
+                reasoning_output_tokens=_parse_token_detail(
+                    usage, "completion_tokens_details", "reasoning_tokens", completion_tokens
+                ),
             ),
             raw=raw,
             finish_reason=choice.get("finish_reason"),
@@ -308,9 +376,27 @@ class ChatCompletionsHTTPModel:
         )
 
 
+def _parse_token_detail(usage: dict[str, Any], group: str, field: str, total: int) -> int | None:
+    details = usage.get(group)
+    if details is None:
+        return None
+    if not isinstance(details, dict):
+        raise ValueError(f"invalid chat-completions response: {group} must be an object")
+    count = details.get(field)
+    if count is None:
+        return None
+    if type(count) is not int or not 0 <= count <= total:
+        raise ValueError(
+            f"invalid chat-completions response: {group}.{field} must be a non-negative "
+            "integer no greater than its token total"
+        )
+    return count
+
+
 class _ChatStream:
     def __init__(self) -> None:
         self.text: list[str] = []
+        self.refusal: list[str] = []
         self.calls: dict[int, dict[str, list[str]]] = {}
         self.usage: dict[str, Any] = {}
         self.reason: str | None = None
@@ -346,6 +432,11 @@ class _ChatStream:
                 raise ValueError("unexpected chat-completions choice delta")
             if not isinstance(delta, dict):
                 raise ValueError("unexpected chat-completions choice delta")
+            refusal = delta.get("refusal")
+            if refusal is not None:
+                if not isinstance(refusal, str):
+                    raise ValueError("chat-completions refusal delta must be a string")
+                self.refusal.append(refusal)
             content = delta.get("content")
             if content is not None:
                 if not isinstance(content, str):
@@ -381,6 +472,9 @@ class _ChatStream:
                 target[key].append(fragment)
 
     def finish(self) -> dict[str, Any]:
+        refusal = "".join(self.refusal)
+        if refusal:
+            raise ModelRefusalError(refusal)
         if self.reason not in ("stop", "tool_calls") or bool(self.calls) != (
             self.reason == "tool_calls"
         ):

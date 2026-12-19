@@ -15,11 +15,13 @@ async def test_invalid_case_deadline(timeout):
 
 async def test_scripted_cases_verify_both_answers_and_evidence():
     report = await benchmark.run_benchmark()
-    assert report["suite"] == "agentic-local-v1"
+    assert report["suite"] == "agentic-local-v2"
     assert report["mode"] == "scripted"
     assert report["pass_rate"] == 1
     assert [case["usage"]["tool_calls"] for case in report["cases"]] == [1, 2, 2]
-    assert all(case["scores"] == {"answer": 1, "evidence": 1} for case in report["cases"])
+    assert all(
+        case["scores"] == {"answer": 1, "evidence": 1, "trajectory": 1} for case in report["cases"]
+    )
 
 
 async def test_correct_answers_are_not_enough_when_evidence_is_missing():
@@ -29,7 +31,9 @@ async def test_correct_answers_are_not_enough_when_evidence_is_missing():
     )
     assert report["mode"] == "provider"
     assert report["pass_rate"] == 0
-    assert all(case["scores"] == {"answer": 1, "evidence": 0} for case in report["cases"])
+    assert all(
+        case["scores"] == {"answer": 1, "evidence": 0, "trajectory": 0} for case in report["cases"]
+    )
 
 
 async def test_wrong_artifact_fails_even_when_tool_was_approved():
@@ -51,7 +55,7 @@ async def test_wrong_artifact_fails_even_when_tool_was_approved():
     )
     report = await benchmark.run_benchmark(lambda: next(models))
     artifact = report["cases"][-1]
-    assert artifact["scores"] == {"answer": 1, "evidence": 0}
+    assert artifact["scores"] == {"answer": 1, "evidence": 0, "trajectory": 1}
     assert not artifact["passed"] and artifact["error"] is None
 
 

@@ -30,6 +30,42 @@ unauthenticated; keep it on loopback. For shared deployments, configure the
 tenant mode below and terminate TLS and enforce request size and rate limits
 at the gateway.
 
+Set `AGENTIC_CONTEXT_MAX_TOKENS` to opt the default HTTP runtime into the
+[model request context budget](#model-request-context-budget). Optionally set
+`AGENTIC_CONTEXT_RESERVE_OUTPUT_TOKENS` (default `0`) to reduce the input
+allowance. Invalid settings fail at app creation. The default counter estimates
+tokens from UTF-8 bytes; the reservation is not a provider output cap. An input
+that cannot fit is rejected before the affected model call: `/v1/chat` returns
+HTTP 422 with `code: context_budget_exceeded`, and `/v1/chat/stream` ends with an
+SSE `error` event carrying the same code. Custom runtime factories configure their
+own budgets and do not read these environment variables.
+
+### HTTP Capacity and Deadlines
+
+Both chat routes share the following limits per application instance. The
+health endpoint stays available while all chat slots are occupied.
+
+| Environment variable | Default | Behavior |
+| --- | ---: | --- |
+| `AGENTIC_HTTP_MAX_BODY_BYTES` | 131072 | Reject a larger request body with `413 body_too_large`. |
+| `AGENTIC_HTTP_MAX_IN_FLIGHT` | 64 | Reject excess concurrent requests with `503 overloaded` and `Retry-After: 1`. |
+| `AGENTIC_HTTP_BODY_TIMEOUT` | 15 | Return `408 body_timeout` if upload exceeds this many seconds. |
+| `AGENTIC_HTTP_RUN_TIMEOUT` | 120 | Apply this many seconds independently to async authentication and each run. |
+
+Run timeouts return `504 run_timeout` for JSON and one terminal `error` event
+for SSE. SSE uses one deadline across all model events. The runtime is closed
+before the slot is released. Timeout cancellation requires cooperative async
+handlers. Configure proxy write timeouts for slow consumers and set separate
+capacity limits for each worker process. Embedded deployments can inject
+`ChatLimits` from `api.limits` into `create_app(limits=...)`.
+
+The default Chat Completions adapter limits upstream response bodies to
+`AGENT_MODEL_MAX_RESPONSE_BYTES` (8 MiB by default). For SSE, the limit covers
+all bytes read through the terminal frame, including comments. Set
+`AGENT_MODEL_TIMEOUT` to bound individual upstream socket operations.
+When a run is canceled, a pending blocking socket read may continue until its
+socket timeout. Size the run and socket timeouts together for the deployment.
+
 ## Tenant Access
 
 Configure authentication explicitly in a server-owned app factory. For example:
@@ -90,6 +126,63 @@ with the API and development dependencies installed to verify authenticated JSON
 and SSE against the model configured in `.env`. This sends a test prompt to the
 real provider; the ordinary suite does not require provider credentials.
 
+## Local Long-Term Memory
+
+`SQLiteLongTermMemory` stores explicit reference records, separate from chat
+history. It supports JSON values and metadata, upsert, search, and deletion.
+By default, search ranks by distinct matching terms (then by key), with Unicode
+normalization and Han-character matching.
+
+```python
+from agentic import Agent, AgentRuntime, MemoryPlugin, SQLiteLongTermMemory
+
+async def runtime_with_memory(model, db_path):
+    memory = SQLiteLongTermMemory(db_path)
+    await memory.store("shipping", {"shipping_days": 3}, source="policy")
+    return AgentRuntime(Agent("chat", model=model), plugins=[MemoryPlugin(memory)])
+```
+
+Set `AGENTIC_MEMORY_DB_PATH` to a local SQLite file (its parent directory must
+already exist) to enable read access in both default HTTP chat routes. Custom
+runtime factories opt in explicitly with `MemoryPlugin`. Neither route writes
+conversation history or exposes a memory management endpoint. Load curated
+records with `store` and remove them with `delete`; only matching values, not
+metadata, are included in model input.
+
+Construct and use the store inside the verified `tenant_scope` in authenticated
+services. Records are shared by that tenant and the server-selected `namespace`
+(default `default`), not by all users or databases. An unscoped local store
+cannot be used inside a tenant scope. Keep the database outside the repository
+with restricted filesystem permissions, and store only records authorized for
+disclosure to the tenant's users and model provider.
+
+### Semantic Retrieval
+
+Inject a local embedding callback into the same memory store. The callback can
+be synchronous or asynchronous and returns a finite, nonzero vector. Use an
+async wrapper with `asyncio.to_thread` for blocking local model inference.
+
+```python
+from agentic import MemoryEmbedding, SQLiteLongTermMemory
+
+embedding = MemoryEmbedding("local-model-v1", 384, encode, min_similarity=0.4)
+memory = SQLiteLongTermMemory(db_path, namespace="shipping", embedding=embedding)
+await memory.store("delivery", "Standard parcels arrive within three business days.")
+records = await memory.search("How long does shipping take?", limit=3)
+```
+
+The callback receives the record value (JSON text for structured values) or the
+search query. Choose a model ID that identifies the model and preprocessing
+version. The store filters by tenant, namespace, model ID, and dimension, then
+ranks by cosine similarity and breaks ties by key. Exact search scans the
+matching vectors and is intended for small local collections.
+
+Re-store existing records with the embedding configured to index them. Each
+record has one current vector. Re-storing through a lexical instance removes any
+previous vector while retaining lexical search. Callback failures propagate and
+leave existing records intact. Use a custom HTTP runtime factory to enable this
+mode in the service.
+
 ## Docker Workspaces
 
 Install `.[docker]`, start a Linux Docker Engine (including Docker Desktop in
@@ -147,6 +240,13 @@ async with Runner.run_streamed(agent, 'Summarize the report') as run:
 - `ChatCompletionsHTTPModel` reads vendor SSE without an SDK. It requires a
   complete `stop` or `tool_calls` finish and a `[DONE]` event. It assembles tool
   calls before execution and accounts for the endpoint's reported token usage.
+  Both response modes expose `cached_input_tokens` and `reasoning_output_tokens`
+  when the endpoint reports them. Run usage (including JSON and SSE results) sums
+  each field only across requests that report it. A missing or null detail is not
+  counted; an explicit zero is retained. These are subsets of `input_tokens`
+  and `output_tokens`, respectively, and do not increase the token budget charge.
+  Model spans record nonzero details as `gen_ai.usage.cache_read.input_tokens`
+  and `gen_ai.usage.reasoning.output_tokens`; token metrics still record totals only.
   Set `extra_body={'stream_options': {'include_usage': False}}` if the endpoint
   does not support streaming usage. An in-flight blocking read can finish in
   the background after cancellation, subject to the socket timeout.
@@ -206,6 +306,31 @@ result = await Runner.run(supervisor, 'Have the reviewer check this draft: ...')
   not resumable through the parent. The runner does not retry an entire
   child run, and cancelling it cannot undo completed tool effects.
 
+## Conversation History Compaction
+
+Attach `ContextCompressor` to `MemoryPlugin` on a session-backed runtime:
+
+```python
+from agentic import AgentRuntime, ContextCompressor, InMemoryLongTermMemory, MemoryPlugin
+
+runtime = AgentRuntime.in_memory(
+    agent,
+    plugins=[MemoryPlugin(InMemoryLongTermMemory(), ContextCompressor(max_messages=40))],
+)
+```
+
+Before adding the current input, the plugin replaces older exchanges with an
+excerpt and leaves stored session history intact. `max_messages` is a soft
+target: the compressor keeps the newest exchange whole, including tool calls
+and replies, and preserves system messages and injected memory. The default
+excerpt omits tool result bodies and non-text content.
+
+Pass `summarizer=` for custom behavior. The sync or async callback receives the
+removed messages, including tool and non-text payloads, as read-only input and
+must return a string. Callback errors propagate. The summary body is limited to
+`max_summary_chars` (default 2,000), excluding its header. Use `ContextBudget`
+separately to enforce a token limit on the final model request.
+
 ## Model Request Context Budget
 
 Set an opt-in context limit on `Runner.run`, `Runner.run_streamed`, or an
@@ -234,6 +359,36 @@ callable returning a non-negative integer. It may be called repeatedly and shoul
 not mutate its inputs. `reserve_output_tokens` reduces the input allowance; set
 the provider's output cap separately. `TokenBudget` remains the separate limit
 on reported usage across the run.
+
+## Native Structured Output
+
+Use `JsonOutput(Answer, native=True)` on an agent, a run, or an `OutputPlugin`
+when the model endpoint supports strict Chat Completions JSON Schema:
+
+```python
+from pydantic import BaseModel
+
+from agentic import Agent, ChatCompletionsHTTPModel, JsonOutput, Runner
+
+class Answer(BaseModel):
+    total: int
+    note: str | None  # Required field; null is allowed.
+
+model = ChatCompletionsHTTPModel.from_env()
+agent = Agent("calculator", model=model, output_codec=JsonOutput(Answer, native=True))
+result = await Runner.run(agent, "What is 2 + 2?")
+assert result.final_output.total == 4
+```
+
+Both normal and streamed requests send `response_format`. Tool turns still
+work on endpoints that support tools with JSON Schema, and final answers are
+validated locally before release. Invalid answers follow the existing repair
+limit; explicit model refusals are not treated as malformed JSON. Root outputs
+must be objects with required fields; open maps, defaulted fields, and tuples
+are not supported in native mode. Endpoints may impose further restrictions.
+Use the default `JsonOutput(Answer)` for models without native support; the
+framework does not silently retry in prompt-only mode. Custom model adapters
+can implement `agentic.models.StructuredOutputModel`.
 
 ## GenAI Telemetry
 
@@ -275,15 +430,45 @@ scripted run to compare model quality.
 
 The versioned suite checks one-document retrieval, ordered multi-document
 retrieval, and an approval-gated write to a temporary file. Each task needs
-both the right answer and observable tool evidence; writing the wrong bytes
-fails even if the model reports success. The suite exposes no shell or network
-tools and cannot access files outside its own disposable artifact directory.
+the right answer, observable tool evidence, and the expected tool trajectory.
+Writing the wrong bytes fails even when the trajectory score passes. The suite
+exposes no shell or network tools and can only access its disposable artifact
+directory.
 This is a project-specific regression suite, not a public benchmark score.
 
 The command prints a JSON report with per-case scores and token usage reported
 by the model. It exits nonzero for any execution error or when the pass rate
 falls below `--min-pass-rate` (default `1.0`). Prompts, answers, provider errors,
 and credentials are omitted. The offline run is also covered by pytest.
+
+## Deterministic Trajectory Evaluation
+
+Use `ResultPlugin` to collect execution events and `TrajectoryEvaluator` to
+score required steps in order and reject forbidden steps.
+
+```python
+from agentic import (
+    AgentRuntime, EvaluationCase, EvaluationRunner, ExactMatchEvaluator,
+    ResultPlugin, TrajectoryEvaluator, TrajectoryStep,
+)
+
+trajectory = TrajectoryEvaluator(
+    required=(TrajectoryStep("tool", "lookup"), TrajectoryStep("handoff", "reviewer")),
+    forbidden=(TrajectoryStep("tool", "publish"),),
+)
+suite = EvaluationRunner([ExactMatchEvaluator(), trajectory])
+async with AgentRuntime(agent, plugins=[ResultPlugin()]) as runtime:
+    report = await suite.run(runtime, [EvaluationCase("review", "Review the record", "approved")])
+report.require()
+```
+
+Extra steps are allowed unless forbidden. Repeated requirements need separate
+events. Tool steps measure call attempts in dispatch order, including parallel
+batches, and handoff steps measure completed transfers. Use a separate evaluator
+for tool outputs or side effects. Missing event collection produces an
+evaluation error. When using `EvaluationPlugin`, place it before `ResultPlugin`.
+For an approval flow, concatenate each invocation's events in run order and
+score the final result, as the local benchmark does.
 
 ## Model-Judged Evaluation
 

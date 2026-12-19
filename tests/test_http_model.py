@@ -70,6 +70,25 @@ def test_http_model_request_and_response():
         server.shutdown()
 
 
+def test_http_model_limits_json_response_bytes(monkeypatch):
+    server = _server()
+    try:
+        monkeypatch.setenv("X_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("X_API_KEY", "k")
+        monkeypatch.setenv("X_MODEL", "m")
+        expected_size = len(json.dumps(_Handler.response).encode())
+        monkeypatch.setenv("X_MAX_RESPONSE_BYTES", str(expected_size))
+        model = ChatCompletionsHTTPModel.from_env(prefix="X_")
+        assert asyncio.run(model.generate([Message("user", "hi")])).text == "ok"
+        monkeypatch.setenv("X_MAX_RESPONSE_BYTES", str(expected_size - 1))
+        model = ChatCompletionsHTTPModel.from_env(prefix="X_")
+        with pytest.raises(ValueError, match="exceeded max_response_bytes"):
+            asyncio.run(model.generate([Message("user", "hi")]))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_http_model_tool_call_and_env(monkeypatch):
     server = _server()
     try:
@@ -127,6 +146,60 @@ def test_http_model_closes_runtime_loop():
         assert asyncio.run(runtime.run("hello")).final_output == "ok"
     finally:
         server.shutdown()
+
+
+@pytest.mark.parametrize(
+    "details, expected",
+    [
+        ({}, (None, None)),
+        ({"prompt_tokens_details": None, "completion_tokens_details": {}}, (None, None)),
+        (
+            {
+                "prompt_tokens_details": {"cached_tokens": 0},
+                "completion_tokens_details": {"reasoning_tokens": None},
+            },
+            (0, None),
+        ),
+        (
+            {
+                "prompt_tokens_details": {"cached_tokens": 3},
+                "completion_tokens_details": {"reasoning_tokens": 1},
+            },
+            (3, 1),
+        ),
+    ],
+)
+def test_http_usage_details_keep_missing_and_zero_distinct(details, expected):
+    response = ChatCompletionsHTTPModel._parse(
+        {
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, **details},
+        }
+    )
+    assert (response.usage.cached_input_tokens, response.usage.reasoning_output_tokens) == expected
+    assert response.usage.total_tokens == 5
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        False,
+        [],
+        {"cached_tokens": True},
+        {"cached_tokens": -1},
+        {"cached_tokens": 4},
+        {"cached_tokens": 1.0},
+        {"cached_tokens": "1"},
+    ],
+)
+def test_http_rejects_malformed_usage_details(details):
+    with pytest.raises(ValueError, match="prompt_tokens_details"):
+        ChatCompletionsHTTPModel._parse(
+            {
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 3, "prompt_tokens_details": details},
+            }
+        )
 
 
 def test_http_model_env_options_and_alias(monkeypatch):
