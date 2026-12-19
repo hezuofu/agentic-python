@@ -49,14 +49,6 @@ def router_for(
         principal: Annotated[TenantPrincipal | None, Depends(identity)],
         events: Literal["activity"] | None = None,
     ) -> StreamingResponse:
-        return service.stream_run(
-            body.run_input(),
-            uuid4().hex,
-            principal,
-            activity=events == "activity",
-            session_id=body.session_id,
-            planning=body.mode == "plan_only",
-            continuing=body.mode == "continue",
-        )
+        return await service.stream_chat(body, principal, events == "activity")
 
     return router

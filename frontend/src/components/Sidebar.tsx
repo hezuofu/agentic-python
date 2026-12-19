@@ -1,0 +1,230 @@
+import {
+  Archive,
+  Bot,
+  Brain,
+  Clock,
+  FolderOpen,
+  Lock,
+  MessageSquare,
+  PanelLeft,
+  Plus,
+  Plug,
+  Puzzle,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import { useState } from 'react';
+import type { WorkspaceStore } from '../workspaceStore';
+
+type State = ReturnType<WorkspaceStore['snapshot']>;
+export type Route =
+  'sessions' | 'tasks' | 'artifacts' | 'memory' | 'skills' | 'connectors' | 'agents';
+
+export const navigation: { id: Route; label: string; icon: typeof Clock }[] = [
+  { id: 'sessions', label: '对话', icon: MessageSquare },
+  { id: 'tasks', label: '后台任务', icon: Clock },
+  { id: 'artifacts', label: '产物', icon: Archive },
+  { id: 'memory', label: '记忆', icon: Brain },
+  { id: 'skills', label: '技能', icon: Puzzle },
+  { id: 'connectors', label: '连接器', icon: Plug },
+  { id: 'agents', label: '多智能体', icon: Bot },
+];
+
+export function Sidebar({
+  state,
+  store,
+  route,
+  onSelectSession,
+  onClose,
+  onNewChat,
+}: {
+  state: State;
+  store: WorkspaceStore;
+  route: Route;
+  onSelectSession: () => void;
+  onClose: () => void;
+  onNewChat: () => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [projectTitle, setProjectTitle] = useState('');
+  const awaiting = state.tasks.filter(({ status }) => status === 'paused').length;
+  const needle = query.trim().toLowerCase();
+  const sessions = state.sessions.filter(({ title }) => title.toLowerCase().includes(needle));
+
+  return (
+    <aside className="sidebar" aria-label="侧边栏">
+      <div className="side-top">
+        <a className="brand" href="#/sessions" aria-label="Agentic 首页">
+          <span className="brand-mark">
+            <MessageSquare aria-hidden="true" />
+          </span>
+          <span className="brand-name">Agentic</span>
+        </a>
+        <button
+          type="button"
+          className="icon-btn side-close"
+          title="收起侧栏"
+          aria-label="收起侧栏"
+          onClick={onClose}
+        >
+          <PanelLeft />
+        </button>
+      </div>
+
+      <button type="button" className="new-chat" onClick={onNewChat} aria-label="新对话">
+        <Plus aria-hidden="true" />
+        <span>新对话</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+
+      <div className="side-search">
+        <Search aria-hidden="true" />
+        <input
+          type="search"
+          aria-label="搜索对话"
+          placeholder="搜索对话"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      </div>
+
+      <nav className="side-nav" aria-label="功能导航">
+        {navigation.map(({ id, label, icon: Icon }) => (
+          <a
+            key={id}
+            href={`#/${id}`}
+            className="side-link"
+            aria-current={route === id ? 'page' : undefined}
+          >
+            <Icon aria-hidden="true" />
+            <span>{label}</span>
+            {id === 'tasks' && awaiting > 0 && (
+              <span className="side-badge" aria-label={`${awaiting} 个任务等待审批`}>
+                {awaiting}
+              </span>
+            )}
+          </a>
+        ))}
+      </nav>
+
+      <section className="side-history" aria-label="历史对话">
+        <header className="side-heading">
+          <span>历史对话</span>
+          <span className="count">{state.sessions.length}</span>
+        </header>
+        <ul className="session-list">
+          {sessions.map(({ id, title }) => (
+            <li key={id} className="session-row">
+              <button
+                type="button"
+                className="session-open"
+                disabled={state.busy}
+                aria-current={route === 'sessions' && state.history?.id === id ? 'true' : undefined}
+                title={title}
+                onClick={() =>
+                  void store
+                    .action(() => store.openSession(id))
+                    .then((opened) => {
+                      if (opened) onSelectSession();
+                    })
+                }
+              >
+                <MessageSquare aria-hidden="true" />
+                <span>{title}</span>
+              </button>
+              {route === 'sessions' && state.history?.id === id && (
+                <button
+                  type="button"
+                  className="session-delete"
+                  title="删除对话"
+                  aria-label={`删除对话 ${title}`}
+                  disabled={state.busy}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (window.confirm(`删除对话「${title}」？`))
+                      void store.action(() => store.deleteSession());
+                  }}
+                >
+                  <Trash2 />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+        {!sessions.length && (
+          <p className="side-empty">{needle ? '没有匹配的对话' : '还没有对话'}</p>
+        )}
+      </section>
+
+      <div className="side-foot">
+        <div className="project-row">
+          <FolderOpen aria-hidden="true" />
+          <select
+            aria-label="项目"
+            value={state.projectId ?? ''}
+            disabled={state.busy || !state.projects.length}
+            onChange={(event) => void store.action(() => store.openProject(event.target.value))}
+          >
+            {!state.projects.length && <option value="">暂无项目</option>}
+            {state.projects.map(({ id, title }) => (
+              <option key={id} value={id}>
+                {title}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="icon-btn"
+            title="新建项目"
+            aria-label="新建项目"
+            disabled={state.busy}
+            onClick={() => setCreatingProject((open) => !open)}
+          >
+            <Plus />
+          </button>
+        </div>
+        {creatingProject && (
+          <form
+            className="project-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const title = projectTitle.trim();
+              if (!title) return;
+              void store
+                .action(() => store.createProject(title))
+                .then((created) => {
+                  if (created) {
+                    setProjectTitle('');
+                    setCreatingProject(false);
+                  }
+                });
+            }}
+          >
+            <input
+              aria-label="项目名称"
+              placeholder="项目名称"
+              maxLength={200}
+              required
+              value={projectTitle}
+              onChange={(event) => setProjectTitle(event.target.value)}
+            />
+            <button type="submit" className="primary" disabled={state.busy || !projectTitle.trim()}>
+              创建
+            </button>
+          </form>
+        )}
+        <button
+          type="button"
+          className="side-lock"
+          aria-label="锁定工作区"
+          title="锁定工作区"
+          onClick={() => store.lock()}
+        >
+          <Lock aria-hidden="true" />
+          <span>锁定工作区</span>
+        </button>
+      </div>
+    </aside>
+  );
+}

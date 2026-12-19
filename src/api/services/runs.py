@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from typing import Any
+from uuid import uuid4
 
 from anyio import CancelScope, create_task_group, current_time, fail_after
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -22,7 +24,12 @@ from agentic.memory.session import InMemorySession, await_session_mutation
 from agentic.result import JsonOutput
 from agentic.tenancy import TenantPrincipal, TenantSession, tenant_scope
 from agentic.tracing.cost import TokenRates
-from api.errors import _approval_response, _ApprovalUnsupported, _error
+from api.errors import (
+    ModelUnavailable,
+    _approval_response,
+    _ApprovalUnsupported,
+    _error,
+)
 from api.limits import ChatLimits
 from api.schemas.chat import ChatError, ChatRequest, ChatResult
 from api.schemas.events import RunEvent
@@ -30,6 +37,7 @@ from api.schemas.planning import Plan
 from api.schemas.runs import ApprovalSubmission, ApprovalView
 from api.services.activity import ActivityMetrics, project_event
 from api.services.artifacts import ArtifactStore
+from api.services.capabilities import ModelCatalog
 from api.services.jobs import Job, JobQueue
 from api.services.run_controls import RunControls
 from api.services.task_store import SQLiteTaskStore
@@ -110,8 +118,10 @@ class RunService:
         workspace_store: WorkspaceStore | None,
         artifact_store: ArtifactStore | None,
         task_store: SQLiteTaskStore | None = None,
+        model_catalog: ModelCatalog | None = None,
     ) -> None:
         self.factory = factory
+        self.model_catalog = model_catalog or ModelCatalog()
         self.tenant_runtime_factory = tenant_runtime_factory
         self.tenant_agent = tenant_agent
         self.limits = limits
@@ -189,8 +199,27 @@ class RunService:
                 principal, payload.run_id, result, payload.output
             )
 
+    def _validate_model(self, model: str | None) -> None:
+        if model is not None and not self.model_catalog.allows(model):
+            raise ModelUnavailable(model)
+
+    @staticmethod
+    def _apply_model(runtime: AgentRuntime, model: str | None) -> None:
+        if model is None:
+            return
+        current = getattr(runtime, "model", None) or getattr(runtime.agent, "model", None)
+        if current is None or not hasattr(current, "model") or current.model == model:
+            return
+        clone = copy.copy(current)
+        clone.model = model
+        runtime.model = clone
+        runtime.agent.model = clone
+
     @asynccontextmanager
-    async def open_runtime(self, principal: TenantPrincipal | None) -> AsyncIterator[AgentRuntime]:
+    async def open_runtime(
+        self, principal: TenantPrincipal | None, model: str | None = None
+    ) -> AsyncIterator[AgentRuntime]:
+        self._validate_model(model)
         with tenant_scope(principal) if principal is not None else nullcontext():
             if self.tenant_runtime_factory is None:
                 assert self.factory is not None
@@ -201,6 +230,7 @@ class RunService:
             try:
                 if principal is not None and runtime.agent.name != self.tenant_agent:
                     raise ValueError("Runtime factory returned the wrong entry agent")
+                self._apply_model(runtime, model)
                 yield runtime
             finally:
                 with CancelScope(shield=True):
@@ -298,6 +328,7 @@ class RunService:
     ) -> ChatResult | JSONResponse:
         try:
             planning = body.mode == "plan_only"
+            self._validate_model(body.model)
             with fail_after(self.limits.run_timeout):
                 async with (
                     self.conversation(
@@ -310,10 +341,12 @@ class RunService:
                         session_options,
                         finish,
                     ),
-                    self.open_runtime(principal) as runtime,
+                    self.open_runtime(principal, body.model) as runtime,
                 ):
                     self.bind_continuation(runtime, session_options)
                     metrics, options = self.run_options(events == "activity", planning=planning)
+                    if self.checkpoint_store is not None and body.model is not None:
+                        options["checkpoint_model_selection"] = body.model
                     with self.controls.attach(principal, run_id) as control_options:
                         result = await runtime.run(
                             body.run_input(),
@@ -343,6 +376,7 @@ class RunService:
         planning: bool = False,
         continuing: bool = False,
         job: Job | None = None,
+        model: str | None = None,
     ) -> StreamingResponse:
         async def events() -> AsyncGenerator[str, None]:
             deadline = current_time() + self.limits.run_timeout
@@ -362,9 +396,13 @@ class RunService:
                                 resuming=isinstance(input, ApprovalDecision),
                             )
                         )
-                        runtime = await stack.enter_async_context(self.open_runtime(principal))
+                        runtime = await stack.enter_async_context(
+                            self.open_runtime(principal, model)
+                        )
                     self.bind_continuation(runtime, session_options)
                     metrics, options = self.run_options(activity, planning=planning)
+                    if self.checkpoint_store is not None and model is not None:
+                        options["checkpoint_model_selection"] = model
                     with (
                         nullcontext(resume_options)
                         if job is not None
@@ -413,6 +451,20 @@ class RunService:
         response.headers["X-Run-ID"] = run_id
         return response
 
+    async def stream_chat(self, body: ChatRequest, principal, activity: bool) -> StreamingResponse:
+        run_id = uuid4().hex
+        self._validate_model(body.model)
+        return self.stream_run(
+            body.run_input(),
+            run_id,
+            principal,
+            activity=activity,
+            session_id=body.session_id,
+            planning=body.mode == "plan_only",
+            continuing=body.mode == "continue",
+            model=body.model,
+        )
+
     async def review(
         self,
         run_id: str,
@@ -448,17 +500,22 @@ class RunService:
                     return _approval_response(run_id, "approval_mismatch", 409)
                 decision = ApprovalDecision(body.request_id, body.approved, reason=body.reason)
                 job = self.jobs.approval_job(principal, run_id)
+                model = checkpoint.model_selection
                 if stream:
-                    return self.stream_run(decision, run_id, principal, activity=True, job=job)
+                    return self.stream_run(
+                        decision, run_id, principal, activity=True, job=job, model=model
+                    )
                 async with (
                     self.resume_job(job, principal) as resume_options,
                     self.conversation(principal, None, run_id, resuming=True) as (
                         session_opts,
                         finish,
                     ),
-                    self.open_runtime(principal) as runtime,
+                    self.open_runtime(principal, model) as runtime,
                 ):
                     metrics, options = self.run_options(activity)
+                    if model is not None:
+                        options["checkpoint_model_selection"] = model
                     with (
                         nullcontext(resume_options)
                         if job is not None

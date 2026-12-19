@@ -3,6 +3,7 @@ strict: true
 nav:
   - Quickstart: index.md
   - Run the HTTP Service: http.md
+  - Application Capabilities: app-capabilities.md
   - Tenant Access: tenancy.md
   - Local Long-Term Memory: memory.md
   - Docker Workspaces: docker.md

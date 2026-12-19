@@ -33,6 +33,7 @@ class RunCheckpoint:
     run_id: str
     status: str
     pending_approval: ApprovalRequest | None = None
+    model_selection: str | None = None
 
 
 class SQLiteRunCheckpointStore:
@@ -76,8 +77,12 @@ class SQLiteRunCheckpointStore:
             if revision != self.revision:
                 raise RunCheckpointError("Checkpoint runtime revision does not match")
         request = None
+        model_selection = None
         if status == "paused":
             saved = _decode(payload)
+            model_selection = saved.get("model_selection")
+            if model_selection is not None and not isinstance(model_selection, str):
+                raise RunCheckpointError("Invalid checkpoint model selection")
             request = ApprovalRequest(**saved["request"])
             if root_agent is not None:
                 agent = saved["agent_name"]
@@ -86,7 +91,7 @@ class SQLiteRunCheckpointStore:
                 _check_agent(agent)
                 if not _tool_allowed(agent, request.tool_name):
                     raise TenantAccessDenied("Tool access denied")
-        return RunCheckpoint(run_id, status, request)
+        return RunCheckpoint(run_id, status, request, model_selection)
 
     async def get_status(self, run_id: str, *, root_agent: str) -> str | None:
         """Read tenant-scoped status without access to approval details."""
@@ -153,13 +158,14 @@ class SQLiteRunCheckpointStore:
                 raise RunCheckpointError("Checkpoint is no longer owned by this execution")
 
 
-def _snapshot(state: RunState) -> str:
+def _snapshot(state: RunState, *, model_selection: str | None = None) -> str:
     (pending,) = state.pending_approvals
     try:
         value = {
             "version": 1,
             "input": state.input,
             "agent_name": state.agent_name,
+            "model_selection": model_selection,
             "tenant_id": state._tenant_id,
             "turn": state.turn,
             "handoffs": state.handoffs,

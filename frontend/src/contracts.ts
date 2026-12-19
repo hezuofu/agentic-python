@@ -7,8 +7,23 @@ export interface Session extends Project {
   project_id: string;
   version: number;
 }
+export interface ToolCallRecord {
+  id?: string;
+  name: string;
+  arguments?: Record<string, Json>;
+}
+export interface HistoryMessage {
+  role: string;
+  content: Json;
+  name?: string | null;
+  tool_call_id?: string | null;
+  metadata?: {
+    tool_calls?: ToolCallRecord[];
+    [key: string]: Json | ToolCallRecord[] | undefined;
+  } | null;
+}
 export interface History extends Session {
-  history: { role: string; content: Json }[];
+  history: HistoryMessage[];
 }
 export interface Version {
   version: number;
@@ -22,9 +37,9 @@ export interface Plan {
   steps: string[];
 }
 export type ChatRequest =
-  | { mode: 'execute'; input: string; session_id: string; plan?: Plan }
-  | { mode: 'plan_only'; input: string; session_id: string }
-  | { mode: 'continue'; session_id: string };
+  | { mode: 'execute'; input: string; session_id: string; plan?: Plan; model?: string | null }
+  | { mode: 'plan_only'; input: string; session_id: string; model?: string | null }
+  | { mode: 'continue'; session_id: string; model?: string | null };
 export interface Artifact {
   id: string;
   run_id: string;
@@ -60,6 +75,64 @@ export interface RunStatus {
 export interface RunError {
   code: string;
   run_id?: string;
+}
+export interface Memory {
+  key: string;
+  value: Json;
+  metadata: Record<string, Json>;
+}
+export interface Skill {
+  name: string;
+  description: string;
+}
+export interface Connector {
+  callable: boolean;
+  name: string;
+  description: string;
+  input_schema: Record<string, Json> | null;
+  annotations: Record<string, Json> | null;
+}
+export interface AgentInfo {
+  name: string;
+  description: string;
+  tools: string[];
+}
+export interface ModelInfo {
+  name: string;
+  default: boolean;
+}
+export interface AgentTaskSpec {
+  key: string;
+  agent: string;
+  task: string;
+  depends_on?: string[];
+}
+export interface AgentOutcome {
+  status: 'succeeded' | 'failed' | 'blocked';
+  output: Json;
+  error_type: string | null;
+  blocked_by: string[];
+}
+export interface Orchestration {
+  outcomes: Record<string, AgentOutcome>;
+}
+export type OrchestrationEventType =
+  | 'task_pending'
+  | 'task_started'
+  | 'task_succeeded'
+  | 'task_failed'
+  | 'task_blocked'
+  | 'run_complete';
+export interface OrchestrationEvent {
+  type: OrchestrationEventType | 'result' | 'error' | 'complete';
+  key?: string;
+  agent?: string;
+  output?: Json;
+  error_type?: string | null;
+  blocked_by?: string[];
+  outcomes?: Record<string, AgentOutcome>;
+  code?: string;
+  message?: string;
 }
 export interface Task {
   run_id: string;

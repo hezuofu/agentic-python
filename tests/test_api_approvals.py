@@ -34,9 +34,11 @@ async def test_http_approval_survives_new_app_and_checks_access(tmp_path, stream
         return value
 
     class Model:
+        model = "default"
+
         async def generate(self, messages, tools, *, system):
             if messages[-1].role == "tool":
-                return ModelResponse(text="done")
+                return ModelResponse(text=self.model)
             return ModelResponse(tool_calls=[ToolCall("write", {"value": "private"}, "call")])
 
     grants = {"chat": frozenset({"write"})}
@@ -56,13 +58,14 @@ async def test_http_approval_survives_new_app_and_checks_access(tmp_path, stream
             authenticate=principals.get,
             checkpoint_store=SQLiteRunCheckpointStore(tmp_path / "runs.db", revision="test"),
             limits=ChatLimits(max_body_bytes=256),
+            available_models=("selected",),
         )
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
     async with client() as first:
         response = await first.post(
             "/v1/chat/stream" if streamed else "/v1/chat",
-            json={"input": "start"},
+            json={"input": "start", "model": "selected"},
             headers=headers("caller"),
         )
         if streamed:
@@ -98,7 +101,7 @@ async def test_http_approval_survives_new_app_and_checks_access(tmp_path, stream
         )
         if approve:
             assert sorted(r.status_code for r in responses) == [200, 409]
-            assert next(r for r in responses if r.status_code == 200).json()["output"] == "done"
+            assert next(r for r in responses if r.status_code == 200).json()["output"] == "selected"
             assert calls == ["private"]
         else:
             assert [r.status_code for r in responses] == [409, 409]

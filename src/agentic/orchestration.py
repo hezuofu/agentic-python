@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from graphlib import CycleError, TopologicalSorter
 from typing import Any, Literal
@@ -15,6 +15,10 @@ from .context_budget import ContextBudget
 from .governance import TokenBudget
 from .memory import await_session_mutation
 from .tenancy import _check_agent
+
+# Optional observer invoked as tasks start and reach a terminal state. It is
+# intentionally synchronous so callers can bridge it to a queue for streaming.
+OrchestrationEventSink = Callable[[str, dict[str, Any]], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,17 +74,25 @@ class ParallelAgents:
         if type(self.max_concurrency) is not int or self.max_concurrency < 1:
             raise ValueError("max_concurrency must be a positive integer")
 
-    async def run(self, tasks: Sequence[AgentTask]) -> dict[str, Any]:
+    async def run(
+        self, tasks: Sequence[AgentTask], *, on_event: OrchestrationEventSink | None = None
+    ) -> dict[str, Any]:
         """Return outputs or propagate the first observed branch failure."""
-        outcomes = await self._run(tasks, collect_failures=False)
+        outcomes = await self._run(tasks, collect_failures=False, on_event=on_event)
         return {key: outcome.output for key, outcome in outcomes.items()}
 
-    async def run_with_outcomes(self, tasks: Sequence[AgentTask]) -> dict[str, AgentTaskOutcome]:
+    async def run_with_outcomes(
+        self, tasks: Sequence[AgentTask], *, on_event: OrchestrationEventSink | None = None
+    ) -> dict[str, AgentTaskOutcome]:
         """Continue independent branches and report each task's terminal outcome."""
-        return await self._run(tasks, collect_failures=True)
+        return await self._run(tasks, collect_failures=True, on_event=on_event)
 
     async def _run(
-        self, tasks: Sequence[AgentTask], *, collect_failures: bool
+        self,
+        tasks: Sequence[AgentTask],
+        *,
+        collect_failures: bool,
+        on_event: OrchestrationEventSink | None = None,
     ) -> dict[str, AgentTaskOutcome]:
         batch: dict[str, AgentTask] = {}
         for task in tasks:
@@ -106,6 +118,13 @@ class ParallelAgents:
         outcomes: dict[str, AgentTaskOutcome] = {}
         active: dict[asyncio.Task[Any], str] = {}
         ready = deque(graph.get_ready())
+
+        def emit(event: str, payload: dict[str, Any]) -> None:
+            if on_event is not None:
+                on_event(event, {"type": event, **payload})
+
+        for ordered in list(batch):
+            emit("task_pending", {"key": ordered, "agent": batch[ordered].agent.name})
 
         async def execute(task: AgentTask) -> Any:
             text = task.task
@@ -138,9 +157,11 @@ class ParallelAgents:
                     )
                     if blocked_by:
                         outcomes[key] = AgentTaskOutcome("blocked", blocked_by=blocked_by)
+                        emit("task_blocked", {"key": key, "blocked_by": list(blocked_by)})
                         graph.done(key)
                         ready.extend(graph.get_ready())
                     else:
+                        emit("task_started", {"key": key, "agent": task.agent.name})
                         active[asyncio.create_task(execute(task))] = key
                 if not active:
                     break
@@ -155,6 +176,13 @@ class ParallelAgents:
                                 raise
                             outcome = AgentTaskOutcome("failed", error_type=type(exc).__name__)
                         outcomes[key] = outcome
+                        if outcome.status == "succeeded":
+                            emit("task_succeeded", {"key": key, "output": outcome.output})
+                        else:
+                            emit(
+                                "task_failed",
+                                {"key": key, "error_type": outcome.error_type},
+                            )
                         del active[execution]
                         graph.done(key)
                 ready.extend(graph.get_ready())
@@ -164,4 +192,8 @@ class ParallelAgents:
                     execution.cancel()
             await await_session_mutation(asyncio.gather(*active, return_exceptions=True))
             raise
+        emit(
+            "run_complete",
+            {"outcomes": {key: {"status": outcome.status} for key, outcome in outcomes.items()}},
+        )
         return {key: outcomes[key] for key in batch}

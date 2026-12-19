@@ -199,3 +199,70 @@ async def test_invalid_graph_is_rejected_before_any_dispatch(dependencies, error
                 AgentTask("second", agent, "second", depends_on=("first",)),
             ]
         )
+
+
+async def test_orchestration_events_trace_task_lifecycle():
+    """An optional observer sees each task's lifecycle without changing results."""
+    events: list[dict] = []
+
+    def sink(event: str, payload: dict) -> None:
+        events.append(payload)
+
+    class Model:
+        async def generate(self, messages, tools, *, system):
+            return ModelResponse(text=messages[-1].content.upper())
+
+    agent = Agent("worker", model=Model())
+    tasks = [
+        AgentTask("root", agent, "root"),
+        AgentTask("child", agent, "child", depends_on=("root",)),
+        AgentTask("orphan", agent, "orphan", depends_on=("missing",)),
+    ]
+    # Drop the invalid dependency so the DAG is valid but the branch is blocked.
+    tasks = tasks[:2]
+    results = await ParallelAgents().run_with_outcomes(tasks, on_event=sink)
+    assert all(result.status == "succeeded" for result in results.values())
+
+    types = [event["type"] for event in events]
+    assert types[0] == "task_pending"
+    assert types[-1] == "run_complete"
+    assert types.count("task_started") == 2
+    assert types.count("task_succeeded") == 2
+    started = [event["key"] for event in events if event["type"] == "task_started"]
+    succeeded = [event["key"] for event in events if event["type"] == "task_succeeded"]
+    assert set(started) == {"root", "child"}
+    assert set(succeeded) == {"root", "child"}
+    # child depends on root, so its start must follow root's success.
+    assert succeeded.index("root") < started.index("child")
+    complete = next(event for event in events if event["type"] == "run_complete")
+    assert complete["outcomes"]["child"]["status"] == "succeeded"
+
+
+async def test_orchestration_events_report_blocked_and_failed_branches():
+    events: list[dict] = []
+
+    def sink(event: str, payload: dict) -> None:
+        events.append(payload)
+
+    class Model:
+        async def generate(self, messages, tools, *, system):
+            if messages[-1].content == "bad":
+                raise RuntimeError("secret failure detail")
+            return ModelResponse(text="ok")
+
+    agent = Agent("worker", model=Model())
+    tasks = [
+        AgentTask("bad", agent, "bad"),
+        AgentTask("blocked", agent, "x", depends_on=("bad",)),
+    ]
+    results = await ParallelAgents().run_with_outcomes(tasks, on_event=sink)
+    assert results["bad"].status == "failed"
+    assert results["blocked"].status == "blocked"
+    types = [event["type"] for event in events]
+    assert "task_failed" in types
+    assert "task_blocked" in types
+    failed = next(event for event in events if event["type"] == "task_failed")
+    assert failed["error_type"] == "RuntimeError"
+    assert "secret failure detail" not in repr(events)
+    blocked = next(event for event in events if event["type"] == "task_blocked")
+    assert blocked["blocked_by"] == ["bad"]

@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from agentic import Agent, AgentRuntime, ModelResponse, ModelTextDelta, ToolCall, function_tool
 from agentic.checkpoints import SQLiteRunCheckpointStore
+from agentic.mcp import MCPRegistry, MCPTool
 from agentic.tenancy import TenantPrincipal
 from api.main import create_app
 from api.services.artifacts import ArtifactStore
@@ -38,16 +39,36 @@ class TestModel:
 
 
 def app_for(root: Path):
-    user = TenantPrincipal("local", "operator", {"chat": ("record",)}, True)
+    user = TenantPrincipal(
+        "local",
+        "operator",
+        {"chat": ("record", "lookup"), "researcher": (), "writer": ()},
+        True,
+    )
+    registry = MCPRegistry().register(
+        MCPTool(
+            "lookup", "Look up a value", {"type": "object", "properties": {}}, lambda args: "ok"
+        )
+    )
+    agents = {
+        "chat": Agent("chat", model=TestModel(), tools=[record]),
+        "researcher": Agent("researcher", model=TestModel(), instructions="Finds facts."),
+        "writer": Agent("writer", model=TestModel(), instructions="Writes summaries."),
+    }
     app = create_app(
-        lambda: AgentRuntime(Agent("chat", model=TestModel(), tools=[record])),
+        lambda: AgentRuntime(agents["chat"].for_run()),
         authenticate={"workspace-test-token": user}.get,
         checkpoint_store=SQLiteRunCheckpointStore(root / "runs.db", revision="browser-test"),
         workspace_store=WorkspaceStore(root / "workspace.db"),
         artifact_store=ArtifactStore(root / "artifacts.db"),
         task_store=SQLiteTaskStore(root / "tasks.db"),
+        capability_memory_db=str(root / "memory.db"),
+        capability_agents=agents,
+        capability_mcp=registry,
+        direct_connector_tools=("lookup",),
+        available_models=["agnes-3.0-flash", "fast-mini"],
     )
-    app.mount("/workspace", StaticFiles(directory="frontend/dist", html=True), name="workspace")
+    app.mount("/", StaticFiles(directory="frontend/dist", html=True), name="workspace")
     return app
 
 

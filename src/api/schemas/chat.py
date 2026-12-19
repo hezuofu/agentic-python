@@ -16,6 +16,9 @@ class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     mode: Literal["execute", "plan_only", "continue"] = "execute"
     plan: Plan | None = None
+    model: str | None = Field(
+        default=None, min_length=1, max_length=200, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    )
 
     def run_input(self) -> str | None:
         if self.plan is None:

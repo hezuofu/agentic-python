@@ -1,62 +1,35 @@
 from __future__ import annotations
 
-import os
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
-from functools import partial
 
 from fastapi import FastAPI
 
-from agentic import (
-    Agent,
-    AgentRuntime,
-    ContextBudget,
-    RuntimeComponents,
-)
+from agentic import Agent, AgentRuntime
 from agentic.checkpoints import SQLiteRunCheckpointStore
-from agentic.memory import MemoryPlugin, SQLiteLongTermMemory
-from agentic.models import ChatCompletionsHTTPModel
+from agentic.mcp import MCPRegistry
+from agentic.skills import LocalSkillCatalog
 from agentic.tenancy import TenantPrincipal
 from agentic.tracing.cost import TokenRates
 from api.auth import Authenticator
+from api.bootstrap import resolve_defaults
 from api.dependencies import principal_dependency
 from api.errors import install_error_handlers
 from api.limits import ChatAdmissionMiddleware, ChatLimits
 from api.routers import approvals, chat, controls, tasks
 from api.routers.artifacts import artifact_router
+from api.routers.capabilities import capabilities_router
 from api.routers.workspace import workspace_router
 from api.services.artifacts import ArtifactStore
+from api.services.capabilities import (
+    AgentBrowser,
+    ConnectorBrowser,
+    MemoryBrowser,
+    SkillBrowser,
+)
 from api.services.runs import RunService
 from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceStore
-
-
-def _context_budget_from_env() -> ContextBudget | None:
-    max_name = "AGENTIC_CONTEXT_MAX_TOKENS"
-    reserve_name = "AGENTIC_CONTEXT_RESERVE_OUTPUT_TOKENS"
-    maximum = os.getenv(max_name, "").strip()
-    reserve = os.getenv(reserve_name, "").strip()
-    if not maximum:
-        if reserve:
-            raise ValueError(f"{reserve_name} requires {max_name}")
-        return None
-    try:
-        return ContextBudget(max_tokens=int(maximum), reserve_output_tokens=int(reserve or "0"))
-    except ValueError:
-        raise ValueError(
-            f"{max_name} must be a positive integer and {reserve_name} a non-negative "
-            "integer smaller than the maximum"
-        ) from None
-
-
-def _default_runtime(context_budget: ContextBudget | None) -> AgentRuntime:
-    db_path = os.getenv("AGENTIC_MEMORY_DB_PATH", "").strip()
-    plugins = [MemoryPlugin(SQLiteLongTermMemory(db_path))] if db_path else []
-    return AgentRuntime(
-        Agent("chat", model=ChatCompletionsHTTPModel.from_env()),
-        plugins=plugins,
-        components=RuntimeComponents(context_budget=context_budget),
-    )
 
 
 def create_app(
@@ -72,6 +45,13 @@ def create_app(
     workspace_store: WorkspaceStore | None = None,
     artifact_store: ArtifactStore | None = None,
     task_store: SQLiteTaskStore | None = None,
+    skill_catalog: LocalSkillCatalog | None = None,
+    capability_memory_db: str | None = None,
+    capability_agents: Mapping[str, Agent] | None = None,
+    capability_mcp: MCPRegistry | None = None,
+    direct_connector_tools: Iterable[str] = (),
+    capability_namespace: str = "default",
+    available_models: Iterable[str] | None = None,
 ) -> FastAPI:
     """Wire the HTTP service. The runtime factory must create a fresh runtime per run."""
     if authenticate is None and tenant_runtime_factory is not None:
@@ -88,12 +68,25 @@ def create_app(
         raise ValueError("Checkpoint agents require a checkpoint store")
     if tenant_runtime_factory is not None and runtime_factory is not None:
         raise ValueError("Configure only one runtime factory")
+    if skill_catalog is not None and (
+        authenticate is None or runtime_factory is not None or tenant_runtime_factory is not None
+    ):
+        raise ValueError("A skill catalog requires the authenticated default runtime")
     if authenticate is not None and (not callable(authenticate) or not tenant_agent.strip()):
         raise ValueError("Configure an authenticator and an entry agent")
-    factory = runtime_factory
-    if factory is None and tenant_runtime_factory is None:
-        factory = partial(_default_runtime, _context_budget_from_env())
-    limits = ChatLimits.from_env() if limits is None else limits
+    if capability_memory_db is not None and authenticate is None:
+        raise ValueError("Capability memory requires authentication")
+    if capability_agents is not None and authenticate is None:
+        raise ValueError("Capability agents require authentication")
+    if capability_mcp is not None and authenticate is None:
+        raise ValueError("Capability connectors require authentication")
+    factory, limits, model_catalog = resolve_defaults(
+        runtime_factory,
+        use_default_runtime=tenant_runtime_factory is None,
+        skill_catalog=skill_catalog,
+        limits=limits,
+        available_models=available_models,
+    )
     service = RunService(
         factory=factory,
         tenant_runtime_factory=tenant_runtime_factory,
@@ -105,6 +98,7 @@ def create_app(
         workspace_store=workspace_store,
         artifact_store=artifact_store,
         task_store=task_store,
+        model_catalog=model_catalog,
     )
 
     @asynccontextmanager
@@ -135,6 +129,24 @@ def create_app(
         app.include_router(workspace_router(workspace_store, identity))
     if artifact_store is not None:
         app.include_router(artifact_router(artifact_store, identity))
+
+    memory_browser = (
+        MemoryBrowser(capability_memory_db, namespace=capability_namespace)
+        if capability_memory_db
+        else None
+    )
+    capability_router = capabilities_router(
+        memory_browser=memory_browser,
+        skills=SkillBrowser(skill_catalog, tenant_agent),
+        connectors=ConnectorBrowser(
+            capability_mcp, tenant_agent, direct_connector_tools, limits.run_timeout
+        ),
+        agents=AgentBrowser(capability_agents, tenant_agent),
+        models=model_catalog,
+        identity=identity,
+    )
+    if capability_router.routes:
+        app.include_router(capability_router)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

@@ -51,6 +51,44 @@ class EchoModel:
         self.closed = True
 
 
+async def test_authenticated_default_runtime_loads_server_skill(tmp_path, monkeypatch):
+    from agentic.models import ChatCompletionsHTTPModel
+    from agentic.skills import LocalSkillCatalog
+    from api.main import create_app
+
+    skill = tmp_path / "draft"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: draft\ndescription: Draft a reply\n---\nUse a concise opening.\n",
+        encoding="utf-8",
+    )
+
+    class SkillModel(EchoModel):
+        async def generate(self, messages, tools=(), *, system=None):
+            assert [tool["name"] for tool in tools] == ["load_skill"]
+            if len(messages) == 1:
+                return ModelResponse(tool_calls=[ToolCall("load_skill", {"name": "draft"}, "1")])
+            assert "Use a concise opening." in messages[-1].content
+            return ModelResponse(text="Drafted")
+
+    monkeypatch.setattr(ChatCompletionsHTTPModel, "from_env", SkillModel)
+    principal = TenantPrincipal("local", "operator", {"chat": frozenset({"load_skill"})})
+    app = create_app(
+        authenticate={"test-token": principal}.get,
+        skill_catalog=LocalSkillCatalog(tmp_path, ["draft"], permissions=()),
+    )
+    async with client_for(app) as client:
+        response = await client.post("/v1/chat", json={"input": "Draft a reply"})
+        assert response.status_code == 401
+        response = await client.post(
+            "/v1/chat",
+            json={"input": "Draft a reply"},
+            headers={"Authorization": "Bearer test-token"},
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["output"] == "Drafted"
+
+
 @pytest.mark.parametrize(
     ("maximum", "reserve", "rejected"),
     [(None, None, False), (" ", " ", False), ("512", None, True), ("4096", "3584", True)],
@@ -235,8 +273,9 @@ async def test_authenticator_failure_is_redacted_and_does_not_start_sse():
 
 
 async def test_default_http_memory_is_opt_in_and_isolates_json_and_sse(tmp_path, monkeypatch):
+    from agentic.models import ChatCompletionsHTTPModel
     from api.auth import BearerTokens
-    from api.main import ChatCompletionsHTTPModel, create_app
+    from api.main import create_app
 
     class ContextModel(EchoModel):
         async def generate(self, messages, tools=(), *, system=None):

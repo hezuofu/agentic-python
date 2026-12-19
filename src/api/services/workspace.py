@@ -196,12 +196,23 @@ class WorkspaceStore:
                 )
             ]
 
-    def branch(self, principal: TenantPrincipal, key: str, version: int, title: str) -> SessionView:
+    def branch(
+        self,
+        principal: TenantPrincipal,
+        key: str,
+        version: int,
+        title: str,
+        before_message: int | None = None,
+    ) -> SessionView:
         with self._db() as db:
             session = self._session(db, principal, key)
-            return self._create_session(
-                db, session["project_id"], title, self._history(db, key, version)
-            )
+            history = self._history(db, key, version)
+            if before_message is not None:
+                messages = json.loads(history)
+                if before_message >= len(messages) or messages[before_message]["role"] != "user":
+                    raise WorkspaceError("invalid_branch_message", 422)
+                history = json.dumps(messages[:before_message])
+            return self._create_session(db, session["project_id"], title, history)
 
     def save_step(
         self,

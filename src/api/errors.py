@@ -17,6 +17,7 @@ from agentic.tenancy import TenantAccessDenied
 from api.schemas.chat import (
     ChatError,
 )
+from api.services.capabilities import CapabilityError
 from api.services.workspace import WorkspaceError
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,10 @@ logger = logging.getLogger(__name__)
 
 class _ApprovalUnsupported(RuntimeError):
     pass
+
+
+class ModelUnavailable(ValueError):
+    """The requested model is not configured for this server."""
 
 
 class _ChatAccessError(Exception):
@@ -46,6 +51,8 @@ def _error(exc: Exception, run_id: str) -> tuple[int, ChatError]:
         return 409, ChatError(code="checkpoint_conflict", run_id=run_id)
     if isinstance(exc, ContextBudgetExceeded):
         return 422, ChatError(code="context_budget_exceeded", run_id=run_id)
+    if isinstance(exc, ModelUnavailable):
+        return 422, ChatError(code="model_unavailable", run_id=run_id)
     if isinstance(exc, TimeoutError | asyncio.TimeoutError):
         return 504, ChatError(code="run_timeout", run_id=run_id)
     logger.warning("Chat run %s failed (%s)", run_id, type(exc).__name__)
@@ -61,6 +68,10 @@ def _approval_response(run_id: str, code: str, status: int) -> JSONResponse:
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(WorkspaceError)
     async def workspace_error(request: Request, exc: WorkspaceError) -> JSONResponse:
+        return JSONResponse({"code": exc.code}, exc.status, headers={"Cache-Control": "no-store"})
+
+    @app.exception_handler(CapabilityError)
+    async def capability_error(request: Request, exc: CapabilityError) -> JSONResponse:
         return JSONResponse({"code": exc.code}, exc.status, headers={"Cache-Control": "no-store"})
 
     @app.exception_handler(_ChatAccessError)

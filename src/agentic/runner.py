@@ -210,6 +210,7 @@ def _exclusive_state(fn):
     async def guarded(
         agent, input=None, *, state=None, checkpoint_store=None, checkpoint_agents=None, **options
     ):
+        model_selection = options.pop("checkpoint_model_selection", None)
         _check_agent(agent.name)
         session = options.get("session")
         if _tenant_id() is not None and session is not None:
@@ -225,7 +226,7 @@ def _exclusive_state(fn):
             if state is not None:
                 raise ValueError("Use the stored run ID, not a RunState, to resume")
             return await _durable_run(
-                fn, agent, input, checkpoint_store, checkpoint_agents, options
+                fn, agent, input, checkpoint_store, checkpoint_agents, options, model_selection
             )
         if state is None:
             factory = options.get("state_factory", RunState)
@@ -253,6 +254,7 @@ async def _durable_run(
     store: SQLiteRunCheckpointStore,
     agents: dict[str, Agent] | None,
     options: dict[str, Any],
+    model_selection: str | None,
 ) -> RunResult:
     run_id = options.get("run_id")
     if not isinstance(run_id, str) or not run_id.strip() or run_id == "run":
@@ -293,7 +295,7 @@ async def _durable_run(
         await await_session_mutation(acquire_checkpoint())
         result = await fn(agent, input, state=state, **options)
         if state.paused:
-            payload = _snapshot(state)
+            payload = _snapshot(state, model_selection=model_selection)
             status = "paused"
         else:
             payload, status = None, "completed"

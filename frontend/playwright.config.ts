@@ -7,7 +7,7 @@ export default defineConfig({
   webServer: {
     command: 'uv run --locked --no-dev --extra api python frontend/tests/workspace_server.py',
     cwd: '..',
-    url: 'http://127.0.0.1:8194/workspace/',
+    url: 'http://127.0.0.1:8194/',
     timeout: 60_000,
   },
 });

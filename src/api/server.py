@@ -1,0 +1,87 @@
+"""Assemble the API server with the bundled web client."""
+
+import os
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from agentic import Agent
+from agentic.checkpoints import SQLiteRunCheckpointStore
+from agentic.models import ChatCompletionsHTTPModel
+from agentic.skills import LocalSkillCatalog
+from agentic.tenancy import TenantPrincipal
+from api.auth import BearerTokens
+from api.main import create_app
+from api.services.artifacts import ArtifactStore
+from api.services.task_store import SQLiteTaskStore
+from api.services.workspace import WorkspaceStore
+
+_WEB_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+
+def create_server() -> FastAPI:
+    token = os.environ["AGENTIC_API_TOKEN"]
+    root = Path(os.getenv("AGENTIC_API_HOME", ".agentic-data")).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    skill_root = os.environ.get("AGENTIC_SKILLS_DIR", "").strip()
+    skill_names = [
+        name.strip() for name in os.environ.get("AGENTIC_SKILLS", "").split(",") if name.strip()
+    ]
+    if bool(skill_root) != bool(skill_names):
+        raise ValueError("Configure both AGENTIC_SKILLS_DIR and AGENTIC_SKILLS")
+    catalog = LocalSkillCatalog(skill_root, skill_names, permissions=()) if skill_names else None
+    grants = frozenset({"load_skill"}) if catalog is not None else frozenset()
+
+    # Specialist agents are opt-in via AGENTIC_AGENTS (comma-separated names)
+    # and run only through the bounded orchestration endpoint, never on the
+    # chat path.
+    agent_names = [
+        name.strip()
+        for name in os.environ.get("AGENTIC_AGENTS", "").split(",")
+        if name.strip() and name.strip() != "chat"
+    ]
+    agents: dict[str, Agent] = {}
+    agent_grants: dict[str, frozenset[str]] = {"chat": grants}
+    if os.environ.get("AGENT_MODEL_BASE_URL") and agent_names:
+        # Model construction needs credentials; only wire the specialist catalog
+        # when the environment is configured, so startup never fails.
+        for name in agent_names:
+            agent_grants[name] = grants
+            agents[name] = Agent(
+                name,
+                model=ChatCompletionsHTTPModel.from_env(),
+                instructions=(
+                    f"You are a specialist agent named {name}. Complete the assigned task."
+                ),
+            )
+    principal = TenantPrincipal("local", "operator", agent_grants, True)
+
+    app = create_app(
+        authenticate=BearerTokens({token: principal}),
+        workspace_store=WorkspaceStore(root / "workspace.db"),
+        artifact_store=ArtifactStore(root / "artifacts.db"),
+        task_store=SQLiteTaskStore(root / "tasks.db"),
+        checkpoint_store=SQLiteRunCheckpointStore(root / "runs.db", revision="workspace-v1"),
+        skill_catalog=catalog,
+        capability_memory_db=str(root / "memory.db"),
+        capability_agents=agents or None,
+    )
+    frontend = _WEB_DIST
+    index = frontend / "index.html"
+    if index.is_file():
+
+        @app.get("/", include_in_schema=False)
+        def home() -> FileResponse:
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+        @app.get("/v1/local-session", include_in_schema=False)
+        def local_session(request: Request) -> JSONResponse:
+            client = request.client.host if request.client else ""
+            if client not in {"127.0.0.1", "::1", "testclient"}:
+                return JSONResponse({"code": "not_found"}, status_code=404)
+            return JSONResponse({"token": token}, headers={"Cache-Control": "no-store"})
+
+        app.mount("/", StaticFiles(directory=frontend, html=True), name="web")
+    return app

@@ -7,6 +7,11 @@ model and key in `.env` using `.env.example` as a reference, then run:
 python -m uvicorn api.main:create_app --factory --env-file .env --host 127.0.0.1 --port 8000
 ```
 
+This starts the API only. For the bundled browser client and local persistence,
+use `api.server:create_server` below. Both launchers use the same FastAPI app
+factory and environment-backed defaults; the browser launcher adds local stores,
+authentication, and static assets.
+
 `GET /health` checks service liveness, not provider readiness. `POST /v1/chat`
 accepts `{"input":"Hello"}` and returns `run_id`, `output`, and `usage`. Send the
 same JSON to `POST /v1/chat/stream` (for example, with a streaming `fetch` or
@@ -134,19 +139,19 @@ New chat streams return `X-Run-ID` in the HTTP headers. Activity streams also
 emit `run_started` once the run can accept control requests. Use that event's
 `run_id` for steering or stopping the stream.
 
-## Local Workspace API
+## Local API Server
 
-The example factory enables authenticated projects, sessions, approval checkpoints,
-and artifact storage. Start it from the repository root with the same model settings
-as the chat API. Set `AGENTIC_WORKSPACE_TOKEN` to a random secret of at least 32
-characters. `AGENTIC_WORKSPACE_HOME` defaults to `.agentic-workspace`.
+`api.server:create_server` enables authenticated projects, sessions, approval
+checkpoints, and artifact storage. Start it from the repository root with the
+same model settings as the chat API. Set `AGENTIC_API_TOKEN` to a random secret
+of at least 32 characters. `AGENTIC_API_HOME` defaults to `.agentic-data`.
 
 ```console
-python -m uvicorn examples.workspace_app:create_workspace --factory --env-file .env --host 127.0.0.1 --port 8000
+python -m uvicorn api.server:create_server --factory --env-file .env --host 127.0.0.1 --port 8000
 ```
 
-Open `/docs` and authorize with the workspace token. The example provisions one
-local operator. Custom factories can supply their own authenticator, runtime, and
+Open `/docs` and authorize with the API token. The server provisions one local
+operator. Custom factories can supply their own authenticator, runtime, and
 storage services. JSON request and response contracts appear in `/openapi.json`.
 
 | Workflow | HTTP contract |
@@ -168,7 +173,7 @@ has a completed turn. Register handoff agents in `checkpoint_agents` so they can
 resume. External tool effects and ephemeral runtime state remain outside the
 branch operation.
 
-The example configures `SQLiteTaskStore` and runs with one worker. It restores
+The bundled server configures `SQLiteTaskStore` and runs with one worker. It restores
 task revisions, terminal results, and tasks with a live approval checkpoint on
 startup. Interrupted work without a resumable approval shows `task_interrupted`
 and requires a new submission. Active steering handles live in the process.
@@ -182,18 +187,48 @@ npm --prefix ./frontend ci
 npm --prefix ./frontend run build
 ```
 
-Start the authenticated example factory above, then visit `/` on port `8000`.
-Start a chat from the input field and enter `AGENTIC_WORKSPACE_TOKEN` when prompted.
-The factory serves the compiled
-client and API from the same origin. The browser keeps the workspace token in
-memory and requests it again after a reload. Model credentials stay on the server.
+Start the server above, then visit `/` on port `8000`. On loopback the server
+exposes `GET /v1/local-session` so the browser connects automatically with the
+configured API token, shows every screen immediately, and persists the token in
+`localStorage` across reloads. Other clients still need
+`Authorization: Bearer <AGENTIC_API_TOKEN>`, and the token can be cleared with
+the lock control. The server serves the compiled client and API from the same
+origin. Model credentials stay on the server.
 
-The client supports project and session navigation, editable plans, live tool
-activity, approval decisions, task status and cancellation, checkpoint branching,
-and authenticated artifact previews. Session titles can be filtered locally.
+The web client is a three-column workspace: a sidebar with search, projects,
+chat history, background tasks and capability screens (`#/memory`, `#/skills`,
+`#/connectors`, `#/agents`, `#/artifacts`); a conversation column; and a
+collapsible run-details panel with usage, artifacts and checkpoints.
+
+In the conversation column the client supports editable plans (`Plan`), queued
+background runs, streaming output, steering and stopping, approval decisions,
+and checkpoint branching. Persisted tool calls from the session history render
+as expandable cards with arguments and results; during a live run the activity
+stream only carries tool names and call identifiers, so arguments and outputs
+appear once the run completes and the history is reloaded. The background task
+board filters by status and can cancel queued, running or paused runs. Session
+titles can be filtered locally, and artifacts preview text, JSON and images.
+The branch endpoint takes an optional `before_message` index that must point to a
+user message in the selected history version; the chat composer does not yet
+expose message-level branching or file attachments.
 Context limits and estimated costs appear when the runtime returns those fields.
-The default factory has no tools. Inject an approved runtime to use tool review.
+The example has no tools by default. To enable server-owned skills, install
+`.[api,skills]` and set `AGENTIC_SKILLS_DIR` to a local catalog directory and
+`AGENTIC_SKILLS` to a comma-separated allowlist of names. For example, use
+`examples/skills` and `release-notes`. Each name resolves to `<name>/SKILL.md`.
+Restart the example after changing the catalog. The authenticated agent can load
+registered instructions through `load_skill` when relevant to the conversation.
+
+The composer exposes model, permission, working-directory, file and voice
+controls. `GET /v1/models` lists `AGENT_MODEL_MODEL` followed by the optional
+comma-separated `AGENT_MODEL_ALTERNATIVES`; a `model` field on chat requests
+switches the runtime model to one of those names (other names return
+`422 model_unavailable`). Permission mode selects between per-call approval
+cards and automatic approval of pending tool requests. The working directory
+and text attachments (up to 64 KB per file and 12000 characters in total) are
+serialized into the message input sent to the agent. Voice input uses the
+browser Web Speech API when available.
 
 For frontend development run `npm --prefix ./frontend run dev` alongside the
-example API on port `8000` and open the Vite `/workspace/` URL. Run
+example API on port `8000` and open the Vite URL (`http://127.0.0.1:5173/`). Run
 `npm test` from `frontend/` after building and installing Playwright Chromium.

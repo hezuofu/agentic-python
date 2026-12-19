@@ -1,10 +1,19 @@
 import type {
+  AgentInfo,
+  AgentTaskSpec,
   Approval,
   Artifact,
   ChatRequest,
+  Connector,
   Decision,
   History,
+  Json,
+  Memory,
+  ModelInfo,
+  Orchestration,
+  OrchestrationEvent,
   Project,
+  Skill,
   RunEvent,
   RunStatus,
   Session,
@@ -20,6 +29,17 @@ export class ApiError extends Error {
     code: string,
   ) {
     super(code.replaceAll('_', ' '));
+  }
+}
+
+export async function localSessionToken(): Promise<string | undefined> {
+  try {
+    const response = await fetch('/v1/local-session', { cache: 'no-store' });
+    if (!response.ok) return undefined;
+    const body = await response.json();
+    return typeof body?.token === 'string' && body.token ? body.token : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -93,8 +113,12 @@ export class WorkspaceApi {
   versions(id: string) {
     return this.json<Version[]>(`/sessions/${id}/versions`);
   }
-  branch(id: string, version: number, title: string) {
-    return this.post<Session>(`/sessions/${id}/branch`, { version, title });
+  branch(id: string, version: number, title: string, beforeMessage?: number) {
+    return this.post<Session>(`/sessions/${id}/branch`, {
+      version,
+      title,
+      before_message: beforeMessage,
+    });
   }
   steps(id: string, run: string) {
     return this.json<Step[]>(`/sessions/${id}/runs/${run}/steps`);
@@ -131,6 +155,63 @@ export class WorkspaceApi {
   }
   preview(artifact: Artifact) {
     return this.request(`/runs/${artifact.run_id}/artifacts/${artifact.id}`);
+  }
+
+  memories() {
+    return this.json<Memory[]>('/memory');
+  }
+  addMemory(key: string, value: Json, metadata: Record<string, Json> = {}) {
+    return this.post('/memory', { key, value, metadata });
+  }
+  searchMemory(query: string) {
+    return this.post<Memory[]>('/memory/search', { key: 'query', value: query });
+  }
+  deleteMemory(key: string) {
+    return this.request(`/memory/${encodeURIComponent(key)}`, { method: 'DELETE' });
+  }
+  skills() {
+    return this.json<Skill[]>('/skills');
+  }
+  connectors() {
+    return this.json<Connector[]>('/connectors');
+  }
+  callConnector(name: string, args: Record<string, Json>) {
+    return this.post<Json>(`/connectors/${encodeURIComponent(name)}/call`, { arguments: args });
+  }
+  agents() {
+    return this.json<AgentInfo[]>('/agents');
+  }
+  models() {
+    return this.json<ModelInfo[]>('/models');
+  }
+  orchestrate(tasks: AgentTaskSpec[], maxConcurrency = 4) {
+    return this.post<Orchestration>('/agents/orchestrate', {
+      tasks,
+      max_concurrency: maxConcurrency,
+    });
+  }
+
+  async *orchestrateStream(
+    tasks: AgentTaskSpec[],
+    signal: AbortSignal,
+    maxConcurrency = 4,
+  ): AsyncGenerator<OrchestrationEvent> {
+    const response = await this.request('/agents/orchestrate/stream', {
+      method: 'POST',
+      body: JSON.stringify({ tasks, max_concurrency: maxConcurrency }),
+      signal,
+    });
+    if (!response.body) throw new Error('No response stream');
+    for await (const frame of readEvents(response.body)) {
+      if (frame.name === 'complete') break;
+      if (frame.name === 'error') {
+        const payload = JSON.parse(frame.data) as { message?: string };
+        throw new Error(payload.message || 'Orchestration failed');
+      }
+      if (!frame.data) continue;
+      const payload = JSON.parse(frame.data) as OrchestrationEvent;
+      yield { ...payload, type: payload.type ?? (frame.name as OrchestrationEvent['type']) };
+    }
   }
 
   async *stream(

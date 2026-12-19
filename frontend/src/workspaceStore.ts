@@ -1,24 +1,39 @@
 import { ApiError, WorkspaceApi } from './api';
 import type {
+  AgentInfo,
+  AgentTaskSpec,
   Approval,
   Artifact,
   ChatRequest,
+  Connector,
   Decision,
   History,
   Json,
+  Memory,
+  ModelInfo,
+  Orchestration,
+  OrchestrationEvent,
   Project,
   Result,
+  Skill,
   Step,
   Task,
   Version,
 } from './contracts';
 
 type Draft = { input: string; sessionId: string; steps: string[] };
+export type TraceStep = {
+  kind: 'tool' | 'agent';
+  label: string;
+  state: 'running' | 'done';
+  callId?: string;
+};
 type Run = {
   id?: string;
+  input?: string;
   status: string;
   transcript: string;
-  events: string[];
+  trace: TraceStep[];
   controllable?: boolean;
   approval?: Approval;
   result?: Result;
@@ -40,6 +55,19 @@ type State = {
   task?: Task;
   run?: Run;
   draft?: Draft;
+  memories: Memory[];
+  memorySearch: Memory[];
+  skills: Skill[];
+  connectors: Connector[];
+  agents: AgentInfo[];
+  models: ModelInfo[];
+  model?: string;
+  autoApprove: boolean;
+  workdir: string;
+  orchestration?: Orchestration;
+  orchestrationStatus: Record<string, string>;
+  orchestrationEvents: OrchestrationEvent[];
+  orchestrationRunning: boolean;
 };
 
 const initial: State = {
@@ -52,6 +80,17 @@ const initial: State = {
   steps: [],
   artifacts: [],
   tasks: [],
+  memories: [],
+  memorySearch: [],
+  skills: [],
+  connectors: [],
+  agents: [],
+  models: [],
+  autoApprove: false,
+  workdir: '',
+  orchestrationStatus: {},
+  orchestrationEvents: [],
+  orchestrationRunning: false,
 };
 
 const active = (task: Task) => ['queued', 'running', 'paused'].includes(task.status);
@@ -61,6 +100,7 @@ export const display = (value: Json) =>
 
 export class WorkspaceStore {
   private state = initial;
+  private composerDrafts = new Map<string, string>();
   private listeners = new Set<() => void>();
   private api!: WorkspaceApi;
   private poll?: AbortController;
@@ -68,6 +108,15 @@ export class WorkspaceStore {
   private taskRefresh = 0;
 
   snapshot = () => this.state;
+
+  composerDraft(key: string) {
+    return this.composerDrafts.get(key) ?? '';
+  }
+
+  saveComposerDraft(key: string, text: string) {
+    if (text) this.composerDrafts.set(key, text);
+    else this.composerDrafts.delete(key);
+  }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => {
@@ -92,7 +141,7 @@ export class WorkspaceStore {
       return true;
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        this.set({ notice: error instanceof Error ? error.message : 'Request failed' });
+        this.set({ notice: error instanceof Error ? error.message : '请求失败' });
       }
       return false;
     } finally {
@@ -107,20 +156,41 @@ export class WorkspaceStore {
     this.set({ projects });
     const preferred = projects.find(({ id }) => id === sessionStorage.getItem('agentic.project'));
     await this.openProject(preferred?.id ?? projects[0]?.id, restoreChat);
+    this.set({
+      workdir: localStorage.getItem('agentic.workdir') ?? '',
+    });
+    await this.loadModels();
     await this.refreshTasks();
     this.set({ ready: true });
+    localStorage.setItem('agentic.token', token);
+    sessionStorage.removeItem('agentic.locked');
+    // Capability endpoints are optional on the server; load them independently
+    // so an unavailable screen never blocks chat.
+    for (const load of [
+      () => this.loadMemories(),
+      () => this.loadSkills(),
+      () => this.loadConnectors(),
+      () => this.loadAgents(),
+    ]) {
+      void load().catch(() => {});
+    }
     this.timer = window.setInterval(() => {
       void this.refreshTasks().catch(() => {});
     }, 5000);
   }
 
   lock() {
+    localStorage.removeItem('agentic.token');
+    sessionStorage.setItem('agentic.locked', '1');
     this.api.close();
     window.clearInterval(this.timer);
     location.reload();
   }
 
+  private epoch = 0;
+
   private resetSelection() {
+    this.epoch += 1;
     this.poll?.abort();
     this.set({
       task: undefined,
@@ -173,7 +243,11 @@ export class WorkspaceStore {
     }
     const session = this.state.history;
     if (!session) throw new Error('Could not create a chat');
-    const request = { input: text, session_id: session.id };
+    const request = {
+      input: text,
+      session_id: session.id,
+      ...(this.state.model ? { model: this.state.model } : {}),
+    };
     if (mode === 'background') await this.submitTask({ ...request, mode: 'execute' });
     else await this.execute({ ...request, mode });
   }
@@ -189,7 +263,9 @@ export class WorkspaceStore {
   async openSession(id?: string) {
     this.resetSelection();
     if (!id) return;
+    const epoch = this.epoch;
     await this.refreshSession(id);
+    if (epoch !== this.epoch) return;
     sessionStorage.setItem('agentic.session', id);
     const remembered = sessionStorage.getItem(storageKey(id));
     if (remembered && /^[0-9a-f]{32}$/.test(remembered)) {
@@ -198,20 +274,32 @@ export class WorkspaceStore {
   }
 
   private async refreshSession(id: string, keepArtifacts = false) {
+    const epoch = this.epoch;
     const [history, versions] = await Promise.all([this.api.history(id), this.api.versions(id)]);
-    this.set({ history, versions, version: history.version });
+    if (epoch !== this.epoch) return;
+    const run = this.state.run;
+    this.set({
+      history,
+      versions,
+      version: history.version,
+      ...(keepArtifacts && run
+        ? { run: { ...run, input: undefined, transcript: '', trace: [] } }
+        : {}),
+    });
     await this.inspectVersion(history.version, false, keepArtifacts);
   }
 
   async inspectVersion(version: number, showHistory = false, keepArtifacts = false) {
     const id = this.state.history?.id;
     if (!id) return;
+    const epoch = this.epoch;
     const runId = this.state.versions.find((item) => item.version === version)?.run_id;
     const [steps, artifacts, history] = await Promise.all([
       runId ? this.api.steps(id, runId) : [],
       keepArtifacts ? this.state.artifacts : runId ? this.api.artifacts(runId) : [],
       showHistory ? this.api.history(id, version) : this.state.history,
     ]);
+    if (epoch !== this.epoch) return;
     this.set({ version, steps, artifacts, history });
   }
 
@@ -228,10 +316,150 @@ export class WorkspaceStore {
     if (turn !== undefined) await this.execute({ mode: 'continue', session_id: session.id });
   }
 
+  async resendMessage(index: number, input: string) {
+    const { history } = this.state;
+    if (!history) return;
+    const title = `${history.title.slice(0, 180)} · 分支`;
+    const branch = await this.api.branch(history.id, history.version, title, index);
+    this.set({ sessions: await this.api.sessions(branch.project_id) });
+    await this.openSession(branch.id);
+    await this.execute({ mode: 'execute', input, session_id: branch.id });
+  }
+
   async refreshTasks() {
     const request = ++this.taskRefresh;
     const tasks = await this.api.tasks();
     if (this.taskRefresh === request) this.set({ tasks });
+  }
+
+  async loadMemories() {
+    this.set({ memories: await this.api.memories(), memorySearch: [] });
+  }
+
+  async searchMemory(query: string) {
+    this.set({ memorySearch: await this.api.searchMemory(query) });
+  }
+
+  clearMemorySearch() {
+    this.set({ memorySearch: [] });
+  }
+
+  async addMemory(key: string, value: Json) {
+    await this.api.addMemory(key, value);
+  }
+
+  async deleteMemory(key: string) {
+    await this.api.deleteMemory(key);
+  }
+
+  async loadSkills() {
+    this.set({ skills: await this.api.skills() });
+  }
+
+  async loadConnectors() {
+    this.set({ connectors: await this.api.connectors() });
+  }
+
+  callConnector(name: string, args: Record<string, Json>) {
+    return this.api.callConnector(name, args);
+  }
+
+  async loadModels() {
+    const models = await this.api.models().catch(() => []);
+    const saved = localStorage.getItem('agentic.model');
+    const model =
+      models.find((item) => item.name === saved)?.name ??
+      models.find((item) => item.default)?.name ??
+      models[0]?.name;
+    this.set({ models, model });
+  }
+
+  selectModel(name: string) {
+    if (!this.state.models.some((item) => item.name === name)) return;
+    localStorage.setItem('agentic.model', name);
+    this.set({ model: name });
+  }
+
+  setAutoApprove(autoApprove: boolean) {
+    this.set({ autoApprove });
+  }
+
+  setWorkdir(path: string) {
+    const workdir = path.trim();
+    if (workdir) localStorage.setItem('agentic.workdir', workdir);
+    else localStorage.removeItem('agentic.workdir');
+    this.set({ workdir });
+  }
+
+  async loadAgents() {
+    this.set({ agents: await this.api.agents() });
+  }
+
+  async orchestrate(tasks: AgentTaskSpec[], maxConcurrency?: number) {
+    this.set({ orchestration: await this.api.orchestrate(tasks, maxConcurrency) });
+  }
+
+  private orchAbort?: AbortController;
+
+  cancelOrchestration() {
+    this.orchAbort?.abort();
+  }
+
+  clearOrchestration() {
+    this.set({
+      orchestration: undefined,
+      orchestrationStatus: {},
+      orchestrationEvents: [],
+    });
+  }
+
+  async orchestrateLive(tasks: AgentTaskSpec[], maxConcurrency = 4) {
+    this.orchAbort?.abort();
+    const controller = (this.orchAbort = new AbortController());
+    this.set({
+      orchestration: undefined,
+      orchestrationStatus: Object.fromEntries(tasks.map((task) => [task.key, 'pending'])),
+      orchestrationEvents: [],
+      orchestrationRunning: true,
+      notice: '',
+    });
+    const status: Record<string, string> = { ...this.state.orchestrationStatus };
+    const events: OrchestrationEvent[] = [];
+    try {
+      for await (const event of this.api.orchestrateStream(
+        tasks,
+        controller.signal,
+        maxConcurrency,
+      )) {
+        if (controller.signal.aborted) break;
+        events.push(event);
+        if (event.key && event.type.startsWith('task_')) {
+          status[event.key] =
+            event.type === 'task_succeeded'
+              ? 'succeeded'
+              : event.type === 'task_failed'
+                ? 'failed'
+                : event.type === 'task_blocked'
+                  ? 'blocked'
+                  : event.type === 'task_started'
+                    ? 'running'
+                    : 'pending';
+        }
+        if (event.type === 'result' && event.outcomes) {
+          this.set({ orchestration: { outcomes: event.outcomes } });
+        }
+        this.set({
+          orchestrationStatus: { ...status },
+          orchestrationEvents: [...events],
+        });
+      }
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        this.set({ notice: error instanceof Error ? error.message : '编排失败' });
+      }
+    } finally {
+      if (this.orchAbort === controller) this.set({ orchestrationRunning: false });
+    }
   }
 
   async submitTask(request: ChatRequest) {
@@ -257,7 +485,7 @@ export class WorkspaceStore {
         id: task.run_id,
         status: code,
         transcript: result ? display(result.output) : '',
-        events: this.state.run?.events ?? [],
+        trace: this.state.run?.trace ?? [],
         result,
         approval: undefined,
         controllable: false,
@@ -283,13 +511,15 @@ export class WorkspaceStore {
     };
     void watch().catch((error: unknown) => {
       if (!controller.signal.aborted)
-        this.set({ notice: error instanceof Error ? error.message : 'Task update failed' });
+        this.set({ notice: error instanceof Error ? error.message : '任务更新失败' });
     });
   }
 
   private async loadApproval(id: string) {
     const approval = await this.api.approval(id);
-    if (this.state.run?.id === id) this.changeRun({ approval, status: 'Awaiting tool approval' });
+    if (this.state.run?.id !== id) return;
+    this.changeRun({ approval, status: 'Awaiting tool approval' });
+    return approval;
   }
 
   private async recoverApproval(id: string) {
@@ -299,7 +529,7 @@ export class WorkspaceStore {
     });
     if (!status?.approval_required) return false;
     this.set({
-      run: { transcript: '', events: [], ...this.state.run, id, status: 'Awaiting tool approval' },
+      run: { transcript: '', trace: [], ...this.state.run, id, status: 'Awaiting tool approval' },
     });
     await this.loadApproval(id);
     return true;
@@ -309,7 +539,7 @@ export class WorkspaceStore {
     const id = this.state.run?.id;
     return id
       ? this.api.steer(id, message).then(() => {
-          this.set({ notice: 'Guidance queued' });
+          this.set({ notice: '已排队引导' });
         })
       : Promise.resolve();
   }
@@ -318,7 +548,16 @@ export class WorkspaceStore {
     const { run, task } = this.state;
     if (task) await this.api.cancelTask(task.run_id);
     else if (run?.id) await this.api.stop(run.id);
-    this.set({ notice: 'Stop requested' });
+    this.set({ notice: '已请求停止' });
+  }
+
+  async cancelTask(runId: string) {
+    await this.api.cancelTask(runId);
+    await this.refreshTasks();
+    if (this.state.task?.run_id === runId) {
+      const fresh = this.state.tasks.find((task) => task.run_id === runId);
+      if (fresh) await this.updateTask(fresh);
+    }
   }
 
   async decide(approved: boolean, reason: string) {
@@ -334,16 +573,23 @@ export class WorkspaceStore {
 
   async execute(body: ChatRequest | Decision, resumeId?: string) {
     const { history, task } = this.state;
-    const planning = 'mode' in body && body.mode === 'plan_only' ? body : undefined;
+    const autoApprove = !resumeId && !task && 'mode' in body && body.mode === 'execute'
+      && this.state.autoApprove;
+    const epoch = this.epoch;
+    const payload: ChatRequest | Decision =
+      'mode' in body && this.state.model ? { ...body, model: this.state.model } : body;
+    const planning = 'mode' in payload && payload.mode === 'plan_only' ? payload : undefined;
     this.poll?.abort();
     this.set({
       draft: undefined,
+      ...(autoApprove ? { autoApprove: false } : {}),
       artifacts: [],
       run: {
         id: resumeId,
+        input: 'input' in body && !planning ? body.input : undefined,
         status: planning ? 'Planning' : 'Connecting',
         transcript: '',
-        events: [],
+        trace: [],
       },
     });
     const record = (id: string) => {
@@ -351,11 +597,10 @@ export class WorkspaceStore {
       if (history && !planning) sessionStorage.setItem(storageKey(history.id), id);
     };
     const controller = new AbortController();
-    const tools = new Map<string, string>();
     let turn: number | undefined;
     try {
       for await (const { name, data } of this.api.stream(
-        body,
+        payload,
         controller.signal,
         resumeId,
         record,
@@ -369,26 +614,52 @@ export class WorkspaceStore {
           });
           turn = data.turn;
         } else if (name === 'tool_called') {
-          tools.set(data.call_id, data.tool_name);
-          this.event(`Tool called / ${data.tool_name}`);
+          this.trace({
+            kind: 'tool',
+            label: data.tool_name,
+            callId: data.call_id,
+            state: 'running',
+          });
         } else if (name === 'tool_output') {
-          this.event(`Tool completed / ${tools.get(data.call_id) ?? data.call_id}`);
+          const callId = data.call_id;
+          const trace = (this.state.run?.trace ?? []).map((step) =>
+            step.kind === 'tool' && step.state === 'running' && step.callId === callId
+              ? { ...step, state: 'done' as const }
+              : step,
+          );
+          this.changeRun({ trace });
         } else if (
           name === 'agent_updated' ||
           name === 'handoff_requested' ||
           name === 'handoff_completed'
         ) {
-          this.event(`${name.replaceAll('_', ' ')} / ${data.agent}`);
+          const label =
+            name === 'agent_updated'
+              ? `Agent · ${data.agent}`
+              : name === 'handoff_completed'
+                ? `Handoff → ${data.agent}`
+                : `Handoff requested · ${data.agent}`;
+          this.trace({ kind: 'agent', label, state: 'done' });
         } else if (name === 'approval_requested') {
           record(data.run_id);
-          await this.loadApproval(data.run_id);
+          const approval = await this.loadApproval(data.run_id);
+          if (autoApprove && approval) {
+            window.setTimeout(() => {
+              const current = this.state.run?.approval;
+              if (this.epoch === epoch && !this.state.busy &&
+                  current?.run_id === data.run_id && current.request_id === approval.request_id) {
+                void this.action(() => this.decide(true, 'One-time approval'));
+              }
+            }, 0);
+          }
           return;
         } else if (name === 'completed') {
           this.finish(data, planning);
           if (history && !planning) {
             sessionStorage.removeItem(storageKey(history.id));
-            await this.refreshSession(history.id, true);
-            this.changeRun({ transcript: '' });
+            if (this.state.history?.id === history.id) {
+              await this.refreshSession(history.id, true);
+            }
           }
           return;
         } else if (name === 'error') {
@@ -397,7 +668,7 @@ export class WorkspaceStore {
           return;
         }
       }
-      throw new Error('Stream interrupted. Refresh the session or task before retrying.');
+      throw new Error('流式连接中断，请刷新会话或任务后重试');
     } catch (error) {
       const id = this.state.run?.id;
       if (id && (await this.recoverApproval(id).catch(() => false))) return;
@@ -415,14 +686,14 @@ export class WorkspaceStore {
             this.watchTask(current);
           }
         } catch {
-          this.set({ notice: 'Task status unavailable. Refresh tasks to reconnect.' });
+          this.set({ notice: '任务状态暂不可用，刷新任务可重连' });
         }
       }
     }
   }
 
-  private event(label: string) {
-    this.changeRun({ events: [...(this.state.run?.events ?? []), label] });
+  private trace(step: TraceStep) {
+    this.changeRun({ trace: [...(this.state.run?.trace ?? []), step] });
   }
 
   private finish(result: Result, planning?: Extract<ChatRequest, { mode: 'plan_only' }>) {
@@ -435,7 +706,7 @@ export class WorkspaceStore {
         !Array.isArray(output.steps) ||
         !output.steps.every((step): step is string => typeof step === 'string')
       ) {
-        throw new Error('The model did not return a valid plan');
+        throw new Error('模型没有返回有效的执行计划');
       }
       this.set({
         draft: { input: planning.input, sessionId: planning.session_id, steps: output.steps },

@@ -12,6 +12,7 @@ class TitleRequest(BaseModel):
 
 class BranchRequest(TitleRequest):
     version: int = Field(ge=0)
+    before_message: int | None = Field(default=None, ge=0)
 
 
 class ProjectView(BaseModel):

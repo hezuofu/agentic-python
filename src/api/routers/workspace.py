@@ -66,7 +66,7 @@ def workspace_router(store: WorkspaceStore, identity: PrincipalDependency) -> AP
         body: BranchRequest,
         principal: Annotated[TenantPrincipal, Depends(identity)],
     ):
-        return store.branch(principal, session_id, body.version, body.title)
+        return store.branch(principal, session_id, body.version, body.title, body.before_message)
 
     @router.get("/sessions/{session_id}/runs/{run_id}/steps", response_model=list[StepView])
     def steps(

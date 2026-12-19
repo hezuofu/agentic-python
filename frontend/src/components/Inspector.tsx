@@ -1,13 +1,27 @@
-import { File, GitBranch } from 'lucide-react';
+import { FileText, GitBranch, Image as ImageIcon, Inbox } from 'lucide-react';
 import { Fragment, useEffect, useState } from 'react';
 import type { Artifact, Result } from '../contracts';
 import type { WorkspaceStore } from '../workspaceStore';
 
 type State = ReturnType<WorkspaceStore['snapshot']>;
 
+const metricLabels: Record<string, string> = {
+  input_tokens: '输入 tokens',
+  output_tokens: '输出 tokens',
+  turns: '轮次',
+  tool_calls: '工具调用',
+  retries: '重试',
+};
+
+function formatSize(size: number) {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
 function Metrics({ result }: { result?: Result }) {
-  const rows = Object.entries(result?.usage ?? {}).map(([key, value]) => [
-    key.replaceAll('_', ' '),
+  const rows: [string, string][] = Object.entries(result?.usage ?? {}).map(([key, value]) => [
+    metricLabels[key] ?? key.replaceAll('_', ' '),
     value.toLocaleString(),
   ]);
   const input = result?.context?.['agentic.context.estimated_input_tokens'];
@@ -15,12 +29,14 @@ function Metrics({ result }: { result?: Result }) {
   const cost = result?.estimated_cost_usd;
   if (typeof input === 'number')
     rows.push([
-      'Context tokens (est.)',
-      typeof limit === 'number' ? `${input} / ${limit}` : String(input),
+      '上下文估算',
+      typeof limit === 'number'
+        ? `${input.toLocaleString()} / ${limit.toLocaleString()}`
+        : String(input),
     ]);
   if (cost != null)
     rows.push([
-      'Estimated cost',
+      '预估费用',
       new Intl.NumberFormat('en-US', {
         style: 'currency',
         currency: 'USD',
@@ -28,10 +44,10 @@ function Metrics({ result }: { result?: Result }) {
       }).format(cost),
     ]);
   return (
-    <section>
-      <h2>Usage &amp; context</h2>
+    <section className="panel">
+      <h2>用量与上下文</h2>
       {rows.length ? (
-        <dl>
+        <dl className="metrics">
           {rows.map(([key, value]) => (
             <Fragment key={key}>
               <dt>{key}</dt>
@@ -40,10 +56,12 @@ function Metrics({ result }: { result?: Result }) {
           ))}
         </dl>
       ) : (
-        <p className="muted">Usage unavailable</p>
+        <p className="muted small">运行结束后显示用量</p>
       )}
       {typeof input === 'number' && typeof limit === 'number' && limit > 0 && (
-        <progress max={limit} value={input} aria-label="Estimated context usage" />
+        <div className="context-meter" aria-label="上下文占用">
+          <span style={{ width: `${Math.min(100, (input / limit) * 100)}%` }} />
+        </div>
       )}
     </section>
   );
@@ -67,16 +85,56 @@ function Preview({ artifact, store }: { artifact: Artifact; store: WorkspaceStor
       }
     };
     void load().catch(() => {
-      if (!disposed) setContent({ src: 'Preview unavailable', error: true });
+      if (!disposed) setContent({ src: '无法预览该产物', error: true });
     });
     return () => {
       disposed = true;
       if (url) URL.revokeObjectURL(url);
     };
   }, [artifact, store]);
-  if (!content) return <p role="status">Loading preview</p>;
-  if (content.error) return <p role="status">{content.src}</p>;
-  return content.image ? <img src={content.src} alt={artifact.name} /> : <pre>{content.src}</pre>;
+  if (!content) return <p className="muted small">正在加载预览…</p>;
+  if (content.error) return <p className="muted small">{content.src}</p>;
+  return content.image ? (
+    <img src={content.src} alt={artifact.name} />
+  ) : (
+    <pre className="preview-text">{content.src}</pre>
+  );
+}
+
+function ArtifactList({
+  state,
+  activeId,
+  onSelect,
+}: {
+  state: State;
+  activeId?: string;
+  onSelect: (id: string) => void;
+}) {
+  if (!state.artifacts.length) return <p className="muted small">暂无产物</p>;
+  return (
+    <ul className="artifact-list">
+      {state.artifacts.map((item) => {
+        const Icon =
+          item.media_type === 'image/png' || item.media_type === 'image/jpeg'
+            ? ImageIcon
+            : FileText;
+        return (
+          <li key={item.id}>
+            <button
+              type="button"
+              className="artifact-row"
+              aria-current={activeId === item.id ? 'true' : undefined}
+              onClick={() => onSelect(item.id)}
+            >
+              <Icon aria-hidden="true" />
+              <span className="artifact-name">{item.name}</span>
+              <span className="muted small">{formatSize(item.size)}</span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 export function Inspector({
@@ -90,51 +148,66 @@ export function Inspector({
 }) {
   const [artifactId, selectArtifact] = useState<string>();
   const [turn, selectTurn] = useState<number>();
-  const artifact = state.artifacts.find(({ id }) => id === artifactId);
+  const artifact = state.artifacts.find(({ id }) => id === artifactId) ?? state.artifacts[0];
   const selectedTurn = state.steps.some((step) => step.turn === turn) ? turn : state.steps[0]?.turn;
-  const branch = (step?: number) => {
+
+  const branch = (stepTo?: number) => {
     const title = window
-      .prompt('Branch title', `${state.history?.title ?? ''} branch`.slice(0, 200))
+      .prompt('分支标题', `${state.history?.title ?? ''} 分支`.slice(0, 200))
       ?.trim();
-    if (title) void store.action(() => store.branch(title, step));
+    if (title) void store.action(() => store.branch(title, stepTo));
   };
-  return (
-    <aside
-      className={artifactPage ? 'inspector artifact-page' : 'inspector'}
-      aria-label={artifactPage ? 'Artifact browser' : 'Run details'}
-    >
-      {artifactPage ? (
-        <div className="page-heading">
-          <h1>Artifacts</h1>
-          <p className="muted">{state.history?.title ?? 'Select a session'}</p>
-        </div>
-      ) : (
-        <>
-          <div className="inspector-header">
-            <h2>Run details</h2>
+
+  if (artifactPage) {
+    return (
+      <main className="page artifacts-page">
+        <header className="page-head">
+          <div>
+            <h1>产物</h1>
+            <p className="muted">
+              {state.history
+                ? `${state.history.title} · ${state.artifacts.length} 个文件`
+                : '选择一个对话查看产物'}
+            </p>
           </div>
-          <Metrics result={state.run?.result} />
-        </>
-      )}
-      <section className="artifact-section">
-        <h2>{artifactPage ? 'Files' : 'Artifacts'}</h2>
-        {state.artifacts.length ? (
-          <ul>
-            {state.artifacts.map((item) => (
-              <li key={item.id}>
-                <button
-                  className="artifact-row"
-                  aria-current={artifactId === item.id}
-                  onClick={() => selectArtifact(item.id)}
-                >
-                  <File /> {item.name}
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="muted">No artifacts</p>
-        )}
+        </header>
+        <div className="artifacts-layout">
+          <section className="panel artifact-index">
+            <h2>文件</h2>
+            <ArtifactList state={state} activeId={artifact?.id} onSelect={selectArtifact} />
+          </section>
+          <section className="panel artifact-view" aria-label="产物预览">
+            {artifact ? (
+              <>
+                <header className="artifact-view-head">
+                  <h2>{artifact.name}</h2>
+                  <span className="muted small">
+                    {artifact.media_type} · {formatSize(artifact.size)}
+                  </span>
+                </header>
+                <Preview key={artifact.id} artifact={artifact} store={store} />
+              </>
+            ) : (
+              <div className="empty-state">
+                <Inbox />
+                <p>运行产出会显示在这里</p>
+              </div>
+            )}
+          </section>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <aside className="inspector" aria-label="运行详情">
+      <header className="inspector-head">
+        <h2>运行详情</h2>
+      </header>
+      <Metrics result={state.run?.result} />
+      <section className="panel">
+        <h2>产物</h2>
+        <ArtifactList state={state} activeId={artifact?.id} onSelect={selectArtifact} />
         {artifact && (
           <div className="preview">
             <Preview key={artifact.id} artifact={artifact} store={store} />
@@ -142,9 +215,9 @@ export function Inspector({
         )}
       </section>
       {state.history && (
-        <section>
-          <h2>Session checkpoints</h2>
-          <label htmlFor="versions">Version</label>
+        <section className="panel">
+          <h2>检查点</h2>
+          <label htmlFor="versions">版本</label>
           <select
             id="versions"
             value={state.version}
@@ -155,32 +228,39 @@ export function Inspector({
           >
             {state.versions.map(({ version }) => (
               <option key={version} value={version}>
-                Version {version}
+                版本 {version}
               </option>
             ))}
           </select>
-          <button disabled={state.busy || state.version === undefined} onClick={() => branch()}>
-            <GitBranch /> Branch version
+          <button
+            type="button"
+            className="ghost-btn block"
+            disabled={state.busy || state.version === undefined}
+            onClick={() => branch()}
+          >
+            <GitBranch /> 分支此版本
           </button>
-          <label htmlFor="steps">Run step</label>
+          <label htmlFor="steps">运行检查点</label>
           <select
             id="steps"
             value={selectedTurn ?? ''}
             disabled={state.busy || !state.steps.length}
             onChange={(event) => selectTurn(Number(event.target.value))}
           >
-            {!state.steps.length && <option value="">No checkpoints</option>}
-            {state.steps.map(({ turn, agent }) => (
-              <option key={turn} value={turn}>
-                Turn {turn} / {agent}
+            {!state.steps.length && <option value="">暂无检查点</option>}
+            {state.steps.map(({ turn: value, agent }) => (
+              <option key={value} value={value}>
+                第 {value} 轮 · {agent}
               </option>
             ))}
           </select>
           <button
+            type="button"
+            className="ghost-btn block"
             disabled={state.busy || selectedTurn === undefined}
             onClick={() => branch(selectedTurn)}
           >
-            <GitBranch /> Branch &amp; continue
+            <GitBranch /> 从检查点分支并继续
           </button>
         </section>
       )}
