@@ -8,6 +8,8 @@ from api.schemas.workspace import (
     BranchRequest,
     ProjectView,
     SessionHistory,
+    SessionSearchPage,
+    SessionSearchRequest,
     SessionVersion,
     SessionView,
     StepView,
@@ -43,6 +45,12 @@ def workspace_router(store: WorkspaceStore, identity: PrincipalDependency) -> AP
         principal: Annotated[TenantPrincipal, Depends(identity)],
     ):
         return store.sessions(principal, project_id, body.title)
+
+    @router.post("/sessions/search", response_model=SessionSearchPage)
+    def search_sessions(
+        body: SessionSearchRequest, principal: Annotated[TenantPrincipal, Depends(identity)]
+    ) -> SessionSearchPage:
+        return store.search_sessions(principal, body.query, limit=body.limit, offset=body.offset)
 
     @router.get("/sessions/{session_id}", response_model=SessionHistory)
     def history(session_id: ResourceId, principal: Annotated[TenantPrincipal, Depends(identity)]):

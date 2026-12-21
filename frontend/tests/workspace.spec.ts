@@ -19,6 +19,140 @@ async function createProject(page: Page, title: string) {
   await expect(page.getByLabel('项目', { exact: true })).toContainText(`${title} project`);
 }
 
+test('searches persisted messages across projects and opens the matching conversation', async ({
+  page,
+  request,
+}) => {
+  const headers = { Authorization: 'Bearer workspace-test-token' };
+  const project = await request.post('/v1/projects', {
+    headers,
+    data: { title: 'Archive project' },
+  });
+  expect(project.status()).toBe(201);
+  const session = await request.post(`/v1/projects/${(await project.json()).id}/sessions`, {
+    headers,
+    data: { title: 'Quarterly notes' },
+  });
+  expect(session.status()).toBe(201);
+  const sessionId = (await session.json()).id as string;
+  const message = 'Archive-only keyword 8649';
+  const chat = await request.post('/v1/chat', {
+    headers,
+    data: { input: message, session_id: sessionId },
+  });
+  expect(chat.ok()).toBe(true);
+  await page.goto('/');
+  await unlock(page);
+  await createProject(page, 'Search origin');
+  const originMessage = 'Keep the current conversation open';
+  await page.getByLabel('消息', { exact: true }).fill(originMessage);
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  const conversation = page.getByRole('region', { name: '对话', exact: true });
+  await expect(conversation.getByText(`echo: ${originMessage}`, { exact: true })).toBeVisible();
+
+  const search = page.getByRole('searchbox', { name: '搜索对话' });
+  const results = page.getByRole('region', { name: '搜索结果' });
+  await page.route('**/v1/sessions/search', (route) => route.fulfill({ status: 503 }), {
+    times: 1,
+  });
+  await search.fill('keyword 8649');
+  await expect(results.getByText('搜索失败')).toBeVisible();
+  await results.getByRole('button', { name: '重试搜索' }).click();
+  await expect(
+    results.getByRole('button', { name: /Quarterly notes.*Archive project/ }),
+  ).toBeVisible();
+  await search.fill('no matching conversation 8649');
+  await expect(results.getByText('没有匹配的对话')).toBeVisible();
+  await search.clear();
+  await expect(page.getByRole('region', { name: '历史对话' })).toBeVisible();
+
+  await search.fill('keyword 8649');
+  const match = results.getByRole('button', { name: /Quarterly notes.*Archive project/ });
+  await page.route(
+    `**/v1/sessions/${sessionId}`,
+    (route) => route.fulfill({ status: 404, json: { code: 'session_not_found' } }),
+    { times: 1 },
+  );
+  await match.click();
+  await expect(page.locator('.app-notice')).toHaveText('session not found');
+  await expect(page.getByLabel('项目', { exact: true })).toContainText('Search origin project');
+  await expect(conversation.getByText(`echo: ${originMessage}`, { exact: true })).toBeVisible();
+  await match.click();
+  await expect(page.getByLabel('项目', { exact: true })).toContainText('Archive project');
+  await expect(
+    page
+      .getByRole('region', { name: '对话', exact: true })
+      .getByText(`echo: ${message}`, { exact: true }),
+  ).toBeVisible();
+  await expect(search).toHaveValue('');
+});
+
+test('paginates mobile search and ignores a superseded request', async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const headers = { Authorization: 'Bearer workspace-test-token' };
+  const project = await request.post('/v1/projects', { headers, data: { title: 'Paged archive' } });
+  expect(project.status()).toBe(201);
+  const projectId = (await project.json()).id as string;
+  for (let i = 0; i < 21; i += 1) {
+    const response = await request.post(`/v1/projects/${projectId}/sessions`, {
+      headers,
+      data: { title: `Paged history 6174 result ${i}` },
+    });
+    expect(response.status()).toBe(201);
+  }
+  await page.goto('/');
+  await unlock(page);
+  const search = page.getByRole('searchbox', { name: '搜索对话' });
+  await page.getByRole('button', { name: '打开侧边栏' }).click();
+  const results = page.getByRole('region', { name: '搜索结果' });
+  const matches = results.getByRole('button', { name: /Paged history 6174/ });
+
+  let releaseOld!: () => void;
+  const oldGate = new Promise<void>((resolve) => (releaseOld = resolve));
+  let finishOld!: () => void;
+  const oldFinished = new Promise<void>((resolve) => (finishOld = resolve));
+  await page.route('**/v1/sessions/search', async (route) => {
+    if (route.request().postDataJSON().query !== 'slow obsolete query 6174') {
+      await route.continue();
+      return;
+    }
+    const oldResponse = await route.fetch();
+    await oldGate;
+    try {
+      await route.fulfill({ response: oldResponse });
+    } catch {
+      // The browser may have already aborted the superseded request.
+    } finally {
+      finishOld();
+    }
+  });
+  const oldStarted = page.waitForRequest(
+    (req) =>
+      req.url().endsWith('/sessions/search') && req.postData()?.includes('slow obsolete') === true,
+  );
+  try {
+    await search.fill('slow obsolete query 6174');
+    await oldStarted;
+    await search.fill('Paged history 6174');
+    await expect(matches).toHaveCount(20);
+  } finally {
+    releaseOld();
+  }
+  await oldFinished;
+  await expect(matches).toHaveCount(20);
+  await results.getByRole('button', { name: '下一页' }).click();
+  await expect(matches).toHaveCount(1);
+  await expect(results.getByRole('button', { name: '下一页' })).toHaveCount(0);
+  await results.getByRole('button', { name: '上一页' }).click();
+  await expect(matches).toHaveCount(20);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
+  const title = await matches.first().getAttribute('title');
+  await matches.first().click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(title ?? '');
+});
+
 test('edits and executes a plan, previews its output, and continues from a checkpoint', async ({
   page,
 }) => {
@@ -36,7 +170,14 @@ test('edits and executes a plan, previews its output, and continues from a check
   await page.getByLabel('计划步骤 1').fill('Edited step');
   await page.getByRole('button', { name: '执行计划' }).click();
   await expect(page.getByRole('status')).toContainText('已完成');
+  const inspector = page.getByRole('complementary', { name: '运行详情' });
+  const details = page.getByRole('button', { name: '详情', exact: true });
+  await expect(inspector).toHaveCount(0);
+  await details.click();
   await expect(page.getByText('输入 tokens', { exact: true })).toBeVisible();
+  await expect(inspector.getByRole('button', { name: 'output.txt' })).toHaveCount(0);
+  await inspector.getByRole('button', { name: '产物', exact: true }).click();
+  await expect(inspector.getByText('输入 tokens', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'output.txt' }).click();
   await expect(page.locator('.preview')).toContainText('Edited step');
 
@@ -47,6 +188,7 @@ test('edits and executes a plan, previews its output, and continues from a check
   await page.getByRole('link', { name: '对话', exact: true }).click();
   await expect(page).toHaveURL(/#\/sessions$/);
 
+  await inspector.getByRole('button', { name: '版本', exact: true }).click();
   page.once('dialog', (dialog) => dialog.accept('Continued branch'));
   await page.getByRole('button', { name: '从检查点分支并继续' }).click();
   await expect(page.getByRole('heading', { name: 'Continued branch', exact: true })).toBeVisible();
@@ -80,8 +222,9 @@ test('reloads a pending approval and keeps mobile controls within the viewport',
   await expect(page.locator('.tool-card .tool-body').first()).toContainText('recorded');
   await page.getByRole('button', { name: '详情', exact: true }).click();
   await expect(page.getByRole('complementary', { name: '运行详情' })).toBeVisible();
-  await page.getByRole('button', { name: '详情', exact: true }).click();
+  await page.getByRole('button', { name: '关闭运行详情', exact: true }).click();
   await expect(page.getByRole('complementary', { name: '运行详情' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '详情', exact: true })).toBeFocused();
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(390);
@@ -186,6 +329,123 @@ test('remembers the connection across reloads and lock clears it', async ({ page
   await page.getByRole('banner').getByRole('button', { name: '锁定工作区' }).click();
   await expect(page.getByRole('button', { name: '连接', exact: true })).toBeVisible();
   await expect(page.getByRole('navigation', { name: '功能导航' })).toHaveCount(0);
+});
+
+test('keeps icon navigation usable with the desktop sidebar collapsed', async ({ page }) => {
+  await page.goto('/');
+  await unlock(page);
+  const sidebar = page.getByRole('complementary', { name: '侧边栏' });
+  await sidebar.getByRole('button', { name: '收起侧栏' }).click();
+  const agents = sidebar.getByRole('link', { name: '多智能体' });
+  await expect(agents).toBeInViewport();
+  await expect(agents.getByText('多智能体')).toBeHidden();
+  await expect(sidebar.getByRole('region', { name: '历史对话' })).toHaveCount(0);
+  await agents.click();
+  await expect(page).toHaveURL(/#\/agents$/);
+  await expect(agents).toHaveAttribute('aria-current', 'page');
+  await sidebar.getByRole('button', { name: '搜索对话' }).click();
+  await expect(sidebar.getByRole('searchbox', { name: '搜索对话' })).toBeFocused();
+  await expect(agents.getByText('多智能体')).toBeVisible();
+});
+
+test('keeps the mobile composer usable and dismisses a tool menu with Escape', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto('/');
+  await unlock(page);
+  const field = page.getByRole('textbox', { name: '消息', exact: true });
+  await field.fill('保留已有草稿');
+  await page.getByRole('button', { name: '帮我规划' }).click();
+  await expect(field).toHaveValue('保留已有草稿');
+  await expect(field).toBeFocused();
+  const workdir = page.getByRole('button', { name: '工作目录', exact: true });
+  await workdir.click();
+  const menu = page.locator('.tool-popover').filter({ has: page.getByLabel('工作目录路径') });
+  await expect(menu).toBeVisible();
+  const box = await menu.boundingBox();
+  expect(box?.x).toBeGreaterThanOrEqual(0);
+  expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(320);
+  await page.getByLabel('工作目录路径').press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(workdir).toBeFocused();
+  await expect(page.getByRole('button', { name: '发送', exact: true })).toBeInViewport();
+  await expect(page.getByRole('navigation', { name: '页面切换' })).toHaveCount(0);
+  const memory = page
+    .getByRole('navigation', { name: '功能导航' })
+    .getByRole('link', { name: '记忆' });
+  await expect(memory).toBeInViewport();
+  await expect(memory.getByText('记忆')).toBeHidden();
+  await page.getByRole('button', { name: '打开侧边栏' }).click();
+  await expect(memory.getByText('记忆')).toBeVisible();
+  await page
+    .getByRole('navigation', { name: '功能导航' })
+    .getByRole('link', { name: '记忆' })
+    .click();
+  await expect(page).toHaveURL(/#\/memory$/);
+});
+
+test('returns to the latest message and copies the original reply', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/');
+  await unlock(page);
+  const input = Array.from({ length: 64 }, (_, index) => `Paragraph ${index + 1}`).join('\n\n');
+  await page.getByRole('textbox', { name: '消息', exact: true }).fill(input);
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  const copy = page.getByRole('button', { name: '复制回复' });
+  await expect(copy).toBeInViewport();
+  const thread = page.locator('.thread-scroll');
+  await thread.evaluate((node) => (node.scrollTop = 0));
+  const latest = page.getByRole('button', { name: '回到最新消息' });
+  await expect(latest).toBeVisible();
+  await latest.click();
+  await expect(latest).toHaveCount(0);
+  await expect(copy).toBeInViewport();
+  await copy.click();
+  await expect
+    .poll(() =>
+      page.evaluate(async () => (await navigator.clipboard.readText()).replaceAll('\r\n', '\n')),
+    )
+    .toBe(`echo: ${input}`);
+});
+
+test('keeps wide Markdown inside the conversation on desktop and mobile', async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1100, height: 760 });
+  await page.goto('/');
+  await unlock(page);
+  const cells = Array.from({ length: 24 }, (_, index) => `Field ${index + 1}`);
+  const row = (items: string[]) => `| ${items.join(' | ')} |`;
+  const input = [
+    'Reading layout',
+    '## Sample reply',
+    ['```text', 'x'.repeat(300), '```'].join('\n'),
+    [row(cells), row(cells.map(() => '---')), row(cells)].join('\n'),
+  ].join('\n\n');
+  await page.getByRole('textbox', { name: '消息', exact: true }).fill(input);
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  const reply = page.locator('.msg.assistant:not(.live)');
+  await expect(reply.getByRole('heading', { name: 'Sample reply' })).toBeVisible();
+  await page.getByRole('button', { name: '详情', exact: true }).click();
+  await expect(page.getByRole('complementary', { name: '运行详情' })).toBeVisible();
+  const table = reply.getByRole('region', { name: '回复表格' });
+  const code = reply.locator('pre');
+  await expect(table.getByRole('columnheader')).toHaveCount(24);
+  for (const width of [1100, 360]) {
+    if (width === 360) {
+      await page.getByRole('button', { name: '详情', exact: true }).click();
+      await page.setViewportSize({ width, height: 760 });
+    }
+    for (const panel of [code, table]) {
+      expect(await panel.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+    }
+    await expect
+      .poll(() =>
+        page.locator('.thread-scroll').evaluate((node) => node.scrollWidth - node.clientWidth),
+      )
+      .toBeLessThanOrEqual(1);
+    await reply.getByRole('heading', { name: 'Sample reply' }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath(`conversation-${width}.png`) });
+  }
 });
 
 test('auto-approve permission mode approves pending tool calls', async ({ page }) => {

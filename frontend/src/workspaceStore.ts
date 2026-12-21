@@ -15,6 +15,7 @@ import type {
   OrchestrationEvent,
   Project,
   Result,
+  Session,
   Skill,
   Step,
   Task,
@@ -204,6 +205,38 @@ export class WorkspaceStore {
     });
   }
 
+  searchSessions(query: string, offset: number, signal: AbortSignal) {
+    return this.api.searchSessions(query, offset, signal);
+  }
+
+  async openSearchResult({ id, project_id }: Session) {
+    const epoch = this.epoch;
+    const [sessions, history, versions] = await Promise.all([
+      this.api.sessions(project_id),
+      this.api.history(id),
+      this.api.versions(id),
+    ]);
+    if (!sessions.some((session) => session.id === id)) throw new Error('对话已不存在');
+    const runId = versions.find((item) => item.version === history.version)?.run_id;
+    const [steps, artifacts] = await Promise.all([
+      runId ? this.api.steps(id, runId) : [],
+      runId ? this.api.artifacts(runId) : [],
+    ]);
+    if (epoch !== this.epoch) throw new DOMException('Selection changed', 'AbortError');
+    this.resetSelection();
+    this.set({
+      projectId: project_id,
+      sessions,
+      history,
+      versions,
+      version: history.version,
+      steps,
+      artifacts,
+    });
+    sessionStorage.setItem('agentic.project', project_id);
+    await this.rememberSession(id);
+  }
+
   async openProject(id?: string, restoreChat = true) {
     const sessions = id ? await this.api.sessions(id) : [];
     this.set({ projectId: id, sessions });
@@ -266,6 +299,10 @@ export class WorkspaceStore {
     const epoch = this.epoch;
     await this.refreshSession(id);
     if (epoch !== this.epoch) return;
+    await this.rememberSession(id);
+  }
+
+  private async rememberSession(id: string) {
     sessionStorage.setItem('agentic.session', id);
     const remembered = sessionStorage.getItem(storageKey(id));
     if (remembered && /^[0-9a-f]{32}$/.test(remembered)) {
@@ -573,8 +610,8 @@ export class WorkspaceStore {
 
   async execute(body: ChatRequest | Decision, resumeId?: string) {
     const { history, task } = this.state;
-    const autoApprove = !resumeId && !task && 'mode' in body && body.mode === 'execute'
-      && this.state.autoApprove;
+    const autoApprove =
+      !resumeId && !task && 'mode' in body && body.mode === 'execute' && this.state.autoApprove;
     const epoch = this.epoch;
     const payload: ChatRequest | Decision =
       'mode' in body && this.state.model ? { ...body, model: this.state.model } : body;
@@ -646,8 +683,12 @@ export class WorkspaceStore {
           if (autoApprove && approval) {
             window.setTimeout(() => {
               const current = this.state.run?.approval;
-              if (this.epoch === epoch && !this.state.busy &&
-                  current?.run_id === data.run_id && current.request_id === approval.request_id) {
+              if (
+                this.epoch === epoch &&
+                !this.state.busy &&
+                current?.run_id === data.run_id &&
+                current.request_id === approval.request_id
+              ) {
                 void this.action(() => this.decide(true, 'One-time approval'));
               }
             }, 0);

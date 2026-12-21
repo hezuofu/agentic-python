@@ -17,6 +17,7 @@ import type {
   RunEvent,
   RunStatus,
   Session,
+  SessionSearchPage,
   Step,
   Task,
   Version,
@@ -99,6 +100,13 @@ export class WorkspaceApi {
   }
   sessions(id: string) {
     return this.json<Session[]>(`/projects/${id}/sessions`);
+  }
+  searchSessions(query: string, offset: number, signal: AbortSignal) {
+    return this.json<SessionSearchPage>('/sessions/search', {
+      method: 'POST',
+      body: JSON.stringify({ query, offset }),
+      signal,
+    });
   }
   createSession(id: string, title: string) {
     return this.post<Session>(`/projects/${id}/sessions`, { title });

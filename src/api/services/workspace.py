@@ -12,7 +12,15 @@ from uuid import uuid4
 from agentic.agent import Message
 from agentic.checkpoints import _message_data, _restore_history
 from agentic.tenancy import TenantPrincipal
-from api.schemas.workspace import ProjectView, SessionHistory, SessionVersion, SessionView, StepView
+from api.schemas.workspace import (
+    ProjectView,
+    SessionHistory,
+    SessionSearchHit,
+    SessionSearchPage,
+    SessionVersion,
+    SessionView,
+    StepView,
+)
 
 
 class WorkspaceError(Exception):
@@ -150,6 +158,37 @@ class WorkspaceStore:
                     )
                 ]
             return self._create_session(db, project_id, title, "[]")
+
+    def search_sessions(
+        self, principal: TenantPrincipal, query: str, *, limit: int, offset: int
+    ) -> SessionSearchPage:
+        with self._db() as db:
+            db.create_function("casefold", 1, lambda value: (value or "").casefold())
+            rows = db.execute(
+                """SELECT s.*, p.title AS project_title FROM workspace_projects p
+                JOIN workspace_sessions s ON s.project_id=p.id
+                JOIN workspace_versions v ON v.session_id=s.id AND v.version=s.version
+                WHERE p.tenant=:tenant AND p.subject=:subject AND (
+                    instr(casefold(s.title), :query) > 0 OR EXISTS (
+                        SELECT 1 FROM json_each(v.history) m
+                        WHERE json_extract(m.value, '$.role') IN ('user', 'assistant')
+                        AND json_type(m.value, '$.content') = 'text'
+                        AND instr(casefold(CAST(json_extract(m.value, '$.content') AS TEXT)),
+                                  :query) > 0
+                    )
+                ) ORDER BY s.rowid DESC LIMIT :limit OFFSET :offset""",
+                {
+                    "tenant": principal.tenant_id,
+                    "subject": principal.subject,
+                    "query": query.casefold(),
+                    "limit": limit + 1,
+                    "offset": offset,
+                },
+            ).fetchall()
+        return SessionSearchPage(
+            items=[SessionSearchHit.model_validate(dict(row)) for row in rows[:limit]],
+            next_offset=offset + limit if len(rows) > limit else None,
+        )
 
     @staticmethod
     def _create_session(

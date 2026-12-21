@@ -38,6 +38,7 @@ def workspace(tmp_path):
     auth = {
         "owner": TenantPrincipal("tenant", "owner", grants, True),
         "other": TenantPrincipal("tenant", "other", grants, True),
+        "foreign": TenantPrincipal("foreign", "owner", grants, True),
     }
 
     def app(*, persistent_tasks=False):
@@ -61,13 +62,62 @@ def client(app, token="owner"):
     )
 
 
-async def create_session(http):
-    project = await http.post("/v1/projects", json={"title": "Project"})
+async def create_session(http, *, project_title="Project", title="Chat"):
+    project = await http.post("/v1/projects", json={"title": project_title})
     assert project.status_code == 201
     project_id = project.json()["id"]
-    response = await http.post(f"/v1/projects/{project_id}/sessions", json={"title": "Chat"})
+    response = await http.post(f"/v1/projects/{project_id}/sessions", json={"title": title})
     assert response.status_code == 201
     return response.json()["id"]
+
+
+async def test_session_search_matches_persisted_history_and_isolates_accounts(workspace):
+    make_app, _ = workspace
+    app = make_app()
+    path = "/v1/sessions/search"
+    needle = "Stra\u00dfe \u5bf9\u8bdd %_"
+    async with (
+        client(app) as http,
+        client(app, "other") as other,
+        client(app, "foreign") as foreign,
+    ):
+        body_only = await create_session(http, project_title="First")
+        title_only = await create_session(http, project_title="Second", title=needle)
+        await create_session(http, title=needle.replace("%_", "ab"))
+        await create_session(other, title=needle)
+        await create_session(foreign, title=needle)
+        assert (
+            await http.post("/v1/chat", json={"input": needle, "session_id": body_only})
+        ).is_success
+
+    async with client(make_app()) as http:
+        payload = {"query": f"  {needle.upper()}  ", "limit": 1}
+        first = await http.post(path, json=payload)
+        assert first.status_code == 200, first.text
+        assert [item["id"] for item in first.json()["items"]] == [title_only]
+        assert first.json()["next_offset"] == 1
+        second = await http.post(path, json={**payload, "offset": 1})
+        assert second.status_code == 200, second.text
+        (item,) = second.json()["items"]
+        assert item["id"] == body_only
+        assert item["version"] == 1
+        assert item["project_title"] == "First"
+        assert "history" not in item
+        assert second.json()["next_offset"] is None
+        assert (await http.delete(f"/v1/sessions/{title_only}")).status_code == 204
+        remaining = await http.post(path, json=payload)
+        assert [item["id"] for item in remaining.json()["items"]] == [body_only]
+        assert remaining.json()["next_offset"] is None
+
+
+async def test_session_search_rejects_invalid_input_and_requires_authentication(workspace):
+    make_app, _ = workspace
+    async with client(make_app()) as http:
+        path = "/v1/sessions/search"
+        for invalid in ({"query": "   "}, {"limit": "1"}, {"limit": 51}, {"offset": -1}):
+            assert (await http.post(path, json={"query": "chat", **invalid})).status_code == 422
+        response = await http.post(path, json={"query": "chat"}, headers={"Authorization": ""})
+        assert response.status_code == 401
 
 
 async def task_state(http, path, status):

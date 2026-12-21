@@ -1,10 +1,12 @@
 import {
+  ArrowDown,
   ArrowUp,
   Bot,
   Check,
   ChevronDown,
   Clock,
   ClipboardList,
+  Copy,
   Folder,
   Loader2,
   MessageSquare,
@@ -20,8 +22,17 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import Markdown from 'react-markdown';
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from 'react';
+import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { HistoryMessage, Json, ToolCallRecord } from '../contracts';
 import { display, type TraceStep, type WorkspaceStore } from '../workspaceStore';
@@ -85,7 +96,14 @@ function textOf(content: Json | undefined): string {
 type ToolEntry = { call: ToolCallRecord; result?: string };
 type ParsedFile = { name: string; content: string };
 type Entry =
-  | { kind: 'user'; text: string; workdir?: string; files: ParsedFile[]; index: number; raw: string }
+  | {
+      kind: 'user';
+      text: string;
+      workdir?: string;
+      files: ParsedFile[];
+      index: number;
+      raw: string;
+    }
   | { kind: 'assistant'; text: string; tools: ToolEntry[] };
 
 function parseUserMessage(raw: string, index: number): Extract<Entry, { kind: 'user' }> {
@@ -147,37 +165,56 @@ export function parseThread(messages: HistoryMessage[]): Entry[] {
   );
 }
 
-function HeroArt() {
+const markdownPlugins = [remarkGfm];
+const hiddenMarkdownElements = ['img'];
+const markdownComponents: Components = {
+  pre: ({ children }) => <pre tabIndex={0}>{children}</pre>,
+  table: ({ children }) => (
+    <div className="markdown-table-scroll" role="region" aria-label="回复表格" tabIndex={0}>
+      <table>{children}</table>
+    </div>
+  ),
+};
+
+const ReplyText = memo(function ReplyText({ text }: { text: string }) {
   return (
-    <svg className="hero-art" viewBox="0 0 220 130" aria-hidden="true">
-      <defs>
-        <linearGradient id="hero-cloud" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#dbeafe" />
-          <stop offset="100%" stopColor="#eef2ff" />
-        </linearGradient>
-        <linearGradient id="hero-plane" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#3b82f6" />
-          <stop offset="100%" stopColor="#6366f1" />
-        </linearGradient>
-      </defs>
-      <ellipse cx="110" cy="112" rx="78" ry="10" fill="#e2e8f0" opacity=".65" />
-      <circle cx="110" cy="60" r="48" fill="url(#hero-cloud)" />
-      <circle cx="66" cy="40" r="24" fill="url(#hero-cloud)" opacity=".8" />
-      <circle cx="156" cy="44" r="20" fill="url(#hero-cloud)" opacity=".8" />
-      <path d="M152 30 62 62l42 10 14 26Z" fill="url(#hero-plane)" />
-      <path d="M104 72 152 30 90 84Z" fill="#1d4ed8" opacity=".28" />
-      <path
-        d="M44 62c6-9 16-12 25-9M170 78c5-7 13-10 22-8"
-        fill="none"
-        stroke="#93c5fd"
-        strokeWidth="2.4"
-        strokeLinecap="round"
-        opacity=".8"
-      />
-      <path d="M176 28l3.2 6.4 6.8 3.2-6.8 3.2-3.2 6.4-3.2-6.4-6.8-3.2 6.8-3.2Z" fill="#a5b4fc" />
-      <circle cx="40" cy="34" r="3" fill="#bfdbfe" />
-      <circle cx="190" cy="56" r="2.4" fill="#c7d2fe" />
-    </svg>
+    <div className="markdown">
+      <Markdown
+        skipHtml
+        disallowedElements={hiddenMarkdownElements}
+        components={markdownComponents}
+        remarkPlugins={markdownPlugins}
+      >
+        {text}
+      </Markdown>
+    </div>
+  );
+});
+
+function CopyReply({ text }: { text: string }) {
+  const [result, setResult] = useState<'copied' | 'failed'>();
+  return (
+    <div className="reply-actions">
+      <button
+        type="button"
+        className="icon-btn"
+        title="复制回复"
+        aria-label="复制回复"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(text);
+            setResult('copied');
+          } catch {
+            setResult('failed');
+          }
+        }}
+      >
+        {result === 'copied' ? <Check /> : <Copy />}
+      </button>
+      <span className={result === 'failed' ? '' : 'sr-only'} aria-live="polite">
+        {result === 'copied' ? '已复制回复' : result === 'failed' ? '无法复制，请手动选取文本' : ''}
+      </span>
+    </div>
   );
 }
 
@@ -207,15 +244,17 @@ function Composer({
   blocked,
   status,
   autoFocus,
+  inputRef,
   state,
   store,
 }: {
   text: string;
   setText: (value: string) => void;
-  onSend: (text: string, mode: Mode) => void;
+  onSend: (text: string, mode: Mode) => Promise<boolean>;
   blocked: boolean;
   status?: ReactNode;
   autoFocus?: boolean;
+  inputRef: Ref<HTMLTextAreaElement>;
   state: State;
   store: WorkspaceStore;
 }) {
@@ -229,6 +268,28 @@ function Composer({
   const fileInput = useRef<HTMLInputElement>(null);
   const recognition = useRef<SpeechRecognitionLike | null>(null);
   const speechBase = useRef('');
+  const form = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const trigger = form.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]');
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !trigger?.parentElement?.contains(event.target)) {
+        setMenu(null);
+      }
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setMenu(null);
+      trigger?.focus();
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [menu]);
 
   const addFiles = async (list: FileList | null) => {
     if (!list?.length) return;
@@ -286,8 +347,9 @@ function Composer({
     const mode = choice === 'plan_only' || choice === 'background' ? choice : 'execute';
     setFileNote('');
     setMenu(null);
-    onSend(message, mode);
-    setAttachments([]);
+    void onSend(message, mode).then((sent) => {
+      if (sent) setAttachments([]);
+    });
   };
 
   const toggleVoice = () => {
@@ -338,7 +400,7 @@ function Composer({
     : '工作目录';
 
   return (
-    <form className="composer" onSubmit={submit}>
+    <form ref={form} className="composer" onSubmit={submit}>
       {attachments.length > 0 && (
         <div className="attachment-row">
           {attachments.map((file) => (
@@ -360,6 +422,7 @@ function Composer({
         </div>
       )}
       <textarea
+        ref={inputRef}
         aria-label="消息"
         placeholder="给 Agentic 发消息…"
         rows={2}
@@ -729,9 +792,6 @@ function LiveRun({ state, store }: { state: State; store: WorkspaceStore }) {
   const stoppable = run.controllable || activeTask;
   return (
     <article className="msg assistant live">
-      <span className="avatar agent">
-        <Bot />
-      </span>
       <div className="msg-body">
         <header className="msg-head">
           <span className="msg-author">Agentic</span>
@@ -742,13 +802,7 @@ function LiveRun({ state, store }: { state: State; store: WorkspaceStore }) {
           </span>
         </header>
         {run.trace.length > 0 && <TraceChips trace={run.trace} />}
-        {run.transcript && (
-          <div className="markdown">
-            <Markdown skipHtml disallowedElements={['img']} remarkPlugins={[remarkGfm]}>
-              {run.transcript}
-            </Markdown>
-          </div>
-        )}
+        {run.transcript && <ReplyText text={run.transcript} />}
         {run.approval && <ApprovalCard state={state} store={store} />}
         {(run.controllable || stoppable) && (
           <div className="live-controls">
@@ -897,7 +951,9 @@ export function Conversation({
 }) {
   const { history, run, draft, task, busy } = state;
   const [message, setMessage] = useState('');
+  const [awayFromLatest, setAwayFromLatest] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const follow = useRef(true);
   const blocked = busy || Boolean(run?.approval);
   const isHome = !history && !run && !draft && !task;
@@ -923,6 +979,7 @@ export function Conversation({
       setText={setMessage}
       blocked={blocked}
       autoFocus={isHome}
+      inputRef={inputRef}
       state={state}
       store={store}
       status={
@@ -932,37 +989,46 @@ export function Conversation({
           </span>
         ) : undefined
       }
-      onSend={(text, mode) => {
+      onSend={async (text, mode) => {
         follow.current = true;
-        void onSend(text, mode).then((sent) => {
-          if (sent) setMessage('');
-        });
+        setAwayFromLatest(false);
+        const sent = await onSend(text, mode);
+        if (sent) setMessage('');
+        return sent;
       }}
     />
   ) : null;
 
   if (isHome) {
-    const suggestion = (label: string) => () => setMessage(label);
     return (
       <section className="conversation home" aria-label="对话">
         <div className="home-inner">
-          <HeroArt />
           <h2 className="home-title">今天，想聊点什么？</h2>
-          <p className="home-sub">描述你的目标，我可以直接执行、先出计划，或放到后台慢慢跑。</p>
           {composer}
           <div className="suggestions">
-            <button type="button" className="chip" onClick={suggestion('帮我规划一下：')}>
+            <button
+              type="button"
+              className="chip"
+              onClick={() => {
+                if (!message.trim()) setMessage('帮我规划一下：');
+                inputRef.current?.focus();
+              }}
+            >
               <ClipboardList /> 帮我规划
             </button>
-            <button type="button" className="chip" onClick={() => (location.hash = '/tasks')}>
-              <Clock /> 后台任务
-            </button>
-            <button type="button" className="chip" onClick={() => (location.hash = '/agents')}>
-              <Bot /> 多智能体协作
-            </button>
-            <button type="button" className="chip" onClick={() => (location.hash = '/memory')}>
-              <MessageSquare /> 管理记忆
-            </button>
+            {state.ready && (
+              <>
+                <button type="button" className="chip" onClick={() => (location.hash = '/tasks')}>
+                  <Clock /> 后台任务
+                </button>
+                <button type="button" className="chip" onClick={() => (location.hash = '/agents')}>
+                  <Bot /> 多智能体协作
+                </button>
+                <button type="button" className="chip" onClick={() => (location.hash = '/memory')}>
+                  <MessageSquare /> 管理记忆
+                </button>
+              </>
+            )}
           </div>
         </div>
       </section>
@@ -973,10 +1039,12 @@ export function Conversation({
     <section className="conversation" aria-label="对话">
       <div
         className="thread-scroll"
+        tabIndex={-1}
         ref={scroll}
         onScroll={(event) => {
           const panel = event.currentTarget;
           follow.current = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 72;
+          setAwayFromLatest(!follow.current);
         }}
       >
         <div className="thread">
@@ -1009,46 +1077,59 @@ export function Conversation({
                       </div>
                     )}
                     {entry.text && <span className="bubble-text">{entry.text}</span>}
-                    <div className="form-actions">
-                      <button type="button" className="icon-btn" title="编辑并分支" aria-label="编辑并分支" disabled={blocked}
-                        onClick={() => {
-                          const text = window.prompt('编辑后从该消息创建分支', entry.text)?.trim();
-                          if (!text) return;
-                          const lf = String.fromCharCode(10);
-                          const input = [
-                            entry.workdir && `[工作目录: ${entry.workdir}]`,
-                            text,
-                            ...entry.files.map(({ name, content }) =>
-                              [`<附件 name="${name}">`, content, '</附件>'].join(lf)),
-                          ].filter(Boolean).join(lf + lf);
-                          void store.action(async () => {
-                            if (input.length > 16000) throw new Error('消息与附件超过 16000 字符');
-                            await store.resendMessage(entry.index, input);
-                          });
-                        }}><Pencil /></button>
-                      <button type="button" className="icon-btn" title="重新生成分支" aria-label="重新生成分支" disabled={blocked}
-                        onClick={() => void store.action(() => store.resendMessage(entry.index, entry.raw))}><RotateCcw /></button>
-                    </div>
+                  </div>
+                  <div className="message-actions">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="编辑并分支"
+                      aria-label="编辑并分支"
+                      disabled={blocked}
+                      onClick={() => {
+                        const text = window.prompt('编辑后从该消息创建分支', entry.text)?.trim();
+                        if (!text) return;
+                        const lf = String.fromCharCode(10);
+                        const input = [
+                          entry.workdir && `[工作目录: ${entry.workdir}]`,
+                          text,
+                          ...entry.files.map(({ name, content }) =>
+                            [`<附件 name="${name}">`, content, '</附件>'].join(lf),
+                          ),
+                        ]
+                          .filter(Boolean)
+                          .join(lf + lf);
+                        void store.action(async () => {
+                          if (input.length > 16000) throw new Error('消息与附件超过 16000 字符');
+                          await store.resendMessage(entry.index, input);
+                        });
+                      }}
+                    >
+                      <Pencil />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="重新生成分支"
+                      aria-label="重新生成分支"
+                      disabled={blocked}
+                      onClick={() =>
+                        void store.action(() => store.resendMessage(entry.index, entry.raw))
+                      }
+                    >
+                      <RotateCcw />
+                    </button>
                   </div>
                 </div>
               </article>
             ) : (
               <article className="msg assistant" key={index}>
-                <span className="avatar agent">
-                  <Bot />
-                </span>
                 <div className="msg-body">
                   <header className="msg-head">
                     <span className="msg-author">Agentic</span>
                   </header>
-                  {entry.text && (
-                    <div className="markdown">
-                      <Markdown skipHtml disallowedElements={['img']} remarkPlugins={[remarkGfm]}>
-                        {entry.text}
-                      </Markdown>
-                    </div>
-                  )}
+                  {entry.text && <ReplyText text={entry.text} />}
                   {entry.tools.length > 0 && <ToolList tools={entry.tools} />}
+                  {entry.text && <CopyReply text={entry.text} />}
                 </div>
               </article>
             ),
@@ -1061,7 +1142,28 @@ export function Conversation({
           )}
         </div>
       </div>
-      <div className="composer-dock">{composer}</div>
+      <div className="composer-dock" data-composer={Boolean(composer)}>
+        {awayFromLatest && (
+          <button
+            type="button"
+            className="jump-latest icon-btn"
+            title="回到最新消息"
+            aria-label="回到最新消息"
+            onClick={() => {
+              const panel = scroll.current;
+              if (panel) panel.scrollTop = panel.scrollHeight;
+              follow.current = true;
+              setAwayFromLatest(false);
+              if (inputRef.current && !inputRef.current.disabled)
+                inputRef.current.focus({ preventScroll: true });
+              else scroll.current?.focus({ preventScroll: true });
+            }}
+          >
+            <ArrowDown />
+          </button>
+        )}
+        {composer}
+      </div>
     </section>
   );
 }

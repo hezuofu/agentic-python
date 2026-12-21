@@ -27,6 +27,22 @@ class SessionView(BaseModel):
     version: int
 
 
+class SessionSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    limit: int = Field(default=20, ge=1, le=50)
+    offset: int = Field(default=0, ge=0, le=2**63 - 1)
+
+
+class SessionSearchHit(SessionView):
+    project_title: str
+
+
+class SessionSearchPage(BaseModel):
+    items: list[SessionSearchHit]
+    next_offset: int | None
+
+
 class SessionHistory(SessionView):
     history: list[HistoryMessage]
 

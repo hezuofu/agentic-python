@@ -1,9 +1,10 @@
-import { FileText, GitBranch, Image as ImageIcon, Inbox } from 'lucide-react';
+import { FileText, GitBranch, Image as ImageIcon, Inbox, X } from 'lucide-react';
 import { Fragment, useEffect, useState } from 'react';
 import type { Artifact, Result } from '../contracts';
 import type { WorkspaceStore } from '../workspaceStore';
 
 type State = ReturnType<WorkspaceStore['snapshot']>;
+type DetailView = 'artifacts' | 'usage' | 'versions';
 
 const metricLabels: Record<string, string> = {
   input_tokens: '输入 tokens',
@@ -141,13 +142,16 @@ export function Inspector({
   state,
   store,
   artifactPage = false,
+  onClose,
 }: {
   state: State;
   store: WorkspaceStore;
   artifactPage?: boolean;
+  onClose?: () => void;
 }) {
   const [artifactId, selectArtifact] = useState<string>();
   const [turn, selectTurn] = useState<number>();
+  const [view, selectView] = useState<DetailView>('usage');
   const artifact = state.artifacts.find(({ id }) => id === artifactId) ?? state.artifacts[0];
   const selectedTurn = state.steps.some((step) => step.turn === turn) ? turn : state.steps[0]?.turn;
 
@@ -200,21 +204,66 @@ export function Inspector({
   }
 
   return (
-    <aside className="inspector" aria-label="运行详情">
+    <aside
+      className={`inspector${onClose ? ' conversation-inspector' : ''}`}
+      aria-label="运行详情"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && onClose) {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+    >
       <header className="inspector-head">
         <h2>运行详情</h2>
-      </header>
-      <Metrics result={state.run?.result} />
-      <section className="panel">
-        <h2>产物</h2>
-        <ArtifactList state={state} activeId={artifact?.id} onSelect={selectArtifact} />
-        {artifact && (
-          <div className="preview">
-            <Preview key={artifact.id} artifact={artifact} store={store} />
-          </div>
+        {onClose && (
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="关闭运行详情"
+            title="关闭运行详情"
+            onClick={onClose}
+          >
+            <X />
+          </button>
         )}
-      </section>
-      {state.history && (
+      </header>
+      {onClose && (
+        <div className="inspector-views" role="group" aria-label="详情分类">
+          <button
+            type="button"
+            aria-pressed={view === 'artifacts'}
+            onClick={() => selectView('artifacts')}
+          >
+            产物
+          </button>
+          <button type="button" aria-pressed={view === 'usage'} onClick={() => selectView('usage')}>
+            运行
+          </button>
+          {state.history && (
+            <button
+              type="button"
+              aria-pressed={view === 'versions'}
+              onClick={() => selectView('versions')}
+            >
+              版本
+            </button>
+          )}
+        </div>
+      )}
+      {(!onClose || view === 'usage') && <Metrics result={state.run?.result} />}
+      {(!onClose || view === 'artifacts') && (
+        <section className="panel">
+          <h2>产物</h2>
+          <ArtifactList state={state} activeId={artifact?.id} onSelect={selectArtifact} />
+          {artifact && (
+            <div className="preview">
+              <Preview key={artifact.id} artifact={artifact} store={store} />
+            </div>
+          )}
+        </section>
+      )}
+      {state.history && (!onClose || view === 'versions') && (
         <section className="panel">
           <h2>检查点</h2>
           <label htmlFor="versions">版本</label>

@@ -1,10 +1,10 @@
-import { Lock, Menu, MessageSquare, PanelRight } from 'lucide-react';
+import { Lock, MessageSquare, PanelRight } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { localSessionToken } from './api';
 import { AgentsPage, ConnectorsPage, MemoryPage, SkillsPage } from './components/Capabilities';
 import { Conversation } from './components/Conversation';
 import { Inspector } from './components/Inspector';
-import { Sidebar, navigation, type Route } from './components/Sidebar';
+import { Sidebar, type Route } from './components/Sidebar';
 import { TaskPage } from './components/TaskPage';
 import { WorkspaceStore } from './workspaceStore';
 
@@ -32,13 +32,25 @@ function currentRoute(): Route {
   return routes.includes(hash as Route) ? (hash as Route) : 'sessions';
 }
 
+const sidebarBreakpoint = window.matchMedia('(max-width: 1024px)');
+const narrowSidebar = () => sidebarBreakpoint.matches;
+function subscribeSidebar(listener: () => void) {
+  sidebarBreakpoint.addEventListener('change', listener);
+  return () => sidebarBreakpoint.removeEventListener('change', listener);
+}
+
 export function App() {
   const [store] = useState(() => new WorkspaceStore());
   const state = useSyncExternalStore(store.subscribe, store.snapshot);
   const [token, setToken] = useState('');
   const [route, setRoute] = useState<Route>(currentRoute);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(() => window.innerWidth >= 1080);
+  const [desktopCollapsed, setDesktopCollapsed] = useState(false);
+  const narrow = useSyncExternalStore(subscribeSidebar, narrowSidebar);
+  const collapsed = narrow ? !sidebarOpen : desktopCollapsed;
+  const drawerOpen = narrow && sidebarOpen && state.ready;
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsButton = useRef<HTMLButtonElement>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [chatKey, setChatKey] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -126,18 +138,23 @@ export function App() {
   };
 
   return (
-    <div className="shell" data-sidebar={sidebarOpen ? 'open' : 'closed'}>
+    <div className="shell" data-sidebar={drawerOpen ? 'open' : collapsed ? 'rail' : 'wide'}>
       {state.ready && (
         <>
           <Sidebar
             state={state}
             store={store}
             route={route}
-            onClose={() => setSidebarOpen(false)}
+            collapsed={collapsed}
+            onToggle={() => {
+              if (narrow) setSidebarOpen(!sidebarOpen);
+              else setDesktopCollapsed(!desktopCollapsed);
+            }}
+            onNavigate={() => setSidebarOpen(false)}
             onNewChat={newChat}
             onSelectSession={showChat}
           />
-          {sidebarOpen && (
+          {drawerOpen && (
             <button
               type="button"
               className="side-backdrop"
@@ -150,18 +167,7 @@ export function App() {
 
       <div className="stage">
         <header className="topbar">
-          {state.ready ? (
-            <button
-              type="button"
-              className="icon-btn mobile-menu"
-              title="打开侧边栏"
-              aria-label="打开侧边栏"
-              onClick={() => setSidebarOpen(true)}
-            >
-              <Menu />
-              <span className="mobile-menu-label">菜单</span>
-            </button>
-          ) : (
+          {!state.ready && (
             <a className="brand guest-brand" href="#/sessions" aria-label="Agentic 首页">
               <span className="brand-mark">
                 <MessageSquare aria-hidden="true" />
@@ -173,9 +179,10 @@ export function App() {
           <div className="topbar-actions">
             {state.ready && route === 'sessions' && thread && (
               <button
+                ref={detailsButton}
                 type="button"
                 className="icon-btn"
-                title="详情"
+                title={showDetails ? '关闭运行详情' : '打开运行详情'}
                 aria-label="详情"
                 aria-pressed={showDetails}
                 onClick={() => setDetailsOpen((open) => !open)}
@@ -205,23 +212,6 @@ export function App() {
           </div>
         </header>
 
-        {state.ready && (
-          <nav className="page-tabs" aria-label="页面切换">
-            {navigation.map(({ id, label, icon: Icon }) => (
-              <a
-                key={id}
-                href={`#/${id}`}
-                className="page-tab"
-                aria-current={route === id ? 'page' : undefined}
-              >
-                <Icon aria-hidden="true" />
-                <span>{label}</span>
-                {id === 'tasks' && awaiting > 0 && <span className="side-badge">{awaiting}</span>}
-              </a>
-            ))}
-          </nav>
-        )}
-
         {state.notice && !authOpen && (
           <p className="app-notice" role="status">
             {state.notice}
@@ -243,7 +233,17 @@ export function App() {
                 store={store}
                 onSend={send}
               />
-              {showDetails && <Inspector state={state} store={store} />}
+              {showDetails && (
+                <Inspector
+                  key={state.history?.id}
+                  state={state}
+                  store={store}
+                  onClose={() => {
+                    setDetailsOpen(false);
+                    detailsButton.current?.focus();
+                  }}
+                />
+              )}
             </>
           ) : route === 'tasks' ? (
             <TaskPage state={state} store={store} awaiting={awaiting} />
@@ -289,7 +289,6 @@ export function App() {
             <MessageSquare aria-hidden="true" />
           </span>
           <h2>解锁 Agentic</h2>
-          <p className="muted">输入工作区访问令牌，开始使用你的智能体工作台。</p>
           <label htmlFor="token">访问令牌</label>
           <input
             type="password"

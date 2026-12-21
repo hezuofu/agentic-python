@@ -7,6 +7,13 @@ export interface Session extends Project {
   project_id: string;
   version: number;
 }
+export interface SessionSearchHit extends Session {
+  project_title: string;
+}
+export interface SessionSearchPage {
+  items: SessionSearchHit[];
+  next_offset: number | null;
+}
 export interface ToolCallRecord {
   id?: string;
   name: string;

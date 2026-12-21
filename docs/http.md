@@ -158,11 +158,20 @@ storage services. JSON request and response contracts appear in `/openapi.json`.
 | --- | --- |
 | Projects and sessions | `GET/POST /v1/projects` and `GET/POST /v1/projects/{project_id}/sessions`. Pass `session_id` to either chat endpoint. |
 | History and branching | `GET/DELETE /v1/sessions/{id}`, `GET /v1/sessions/{id}/versions`, and `POST /v1/sessions/{id}/branch` with `title` and `version`. |
+| Conversation search | `POST /v1/sessions/search` with `query` and optional `limit` (1–50, default 20) and `offset` (default 0). |
 | Step checkpoints | `GET /v1/sessions/{id}/runs/{run_id}/steps` and `POST .../steps/{turn}/branch` with `title`. Submit `mode: "continue"` and the new `session_id` to either chat endpoint to continue from that step. |
 | Plan and execute | Submit `mode: "plan_only"` to receive `output.steps`. Edit the steps and submit them as `plan.steps` in execute mode. Planning skips tool discovery and does not commit session history. |
 | Steering and stop | `POST /v1/runs/{id}/steer` with `input`, or `POST /v1/runs/{id}/stop`. Steering and stop take effect at safe execution boundaries. |
 | Background tasks | `POST /v1/tasks` accepts a chat request. `GET /v1/tasks/{id}?after={revision}` waits for a change. Use `GET /v1/tasks` to list tasks and `POST /v1/tasks/{id}/cancel` to cancel a queued, running, or paused task. Resolve paused tasks through the run approval endpoints. |
 | Artifacts | A completed response includes artifact metadata when an `ArtifactStore` is configured. List via `GET /v1/runs/{run_id}/artifacts` and preview via `GET /v1/runs/{run_id}/artifacts/{artifact_id}`. |
+
+Conversation search matches titles and plain-text user or assistant messages in
+the latest saved version, across projects owned by the authenticated tenant
+and subject. Matching is case-insensitive and literal; `%` and `_` are not
+wildcards. Results contain session metadata and `project_title`, not message
+bodies. Use `next_offset` from the response to request another page, or stop
+when it is `null`. Results are newest-created first; concurrent inserts or
+deletions can shift offsets.
 
 Managed sessions and artifacts are scoped to a tenant and subject. For a managed
 run, the same subject needs the approval grant to resume and commit the turn. If
