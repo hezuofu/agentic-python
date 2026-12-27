@@ -9,7 +9,6 @@ import {
   MessageSquare,
   PanelLeft,
   Pin,
-  Plug,
   Plus,
   Puzzle,
   Search,
@@ -36,11 +35,12 @@ export const navigation: NavItem[] = [
   { id: 'tasks', label: '后台任务', icon: Clock },
   { id: 'artifacts', label: '产物', icon: Archive },
   { id: 'memory', label: '记忆', icon: Brain },
-  { id: 'skills', label: '技能', icon: Puzzle },
-  { id: 'connectors', label: '连接器', icon: Plug },
+  { id: 'skills', label: '扩展', icon: Puzzle },
   { id: 'agents', label: '多智能体', icon: Bot },
   { id: 'models', label: '模型', icon: Cpu },
 ];
+
+const extensionRoutes: readonly Route[] = ['skills', 'connectors', 'plugins'];
 
 export function Sidebar({
   state,
@@ -242,7 +242,11 @@ export function Sidebar({
                 ? `${label}，${awaiting} 个任务等待审批`
                 : label
             }
-            aria-current={route === id ? 'page' : undefined}
+            aria-current={
+              route === id || (id === 'skills' && extensionRoutes.includes(route))
+                ? 'page'
+                : undefined
+            }
             onClick={(event) => {
               if (!connected) {
                 event.preventDefault();

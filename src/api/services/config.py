@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping
-from contextlib import closing
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
-CATEGORIES = frozenset({"general", "appearance", "shortcuts", "profiles", "files"})
+CATEGORIES = frozenset(
+    {"general", "appearance", "shortcuts", "profiles", "files", "capabilities", "mcp"}
+)
 FILE_BACKENDS = ("local", "server")
 
 
@@ -74,6 +76,26 @@ class ConfigStore:
                 encoded,
             )
         return self.get(category)
+
+    @contextmanager
+    def edit_list(self, category: str, key: str) -> Iterator[list[Any]]:
+        self._check_category(category)
+        self._check_key(key)
+        if category == "files" and key == "default_backend":
+            raise ConfigError("invalid_storage_backend", 422)
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT value FROM config WHERE category=? AND key=?", (category, key)
+            ).fetchone()
+            value = json.loads(row["value"]) if row else None
+            items = value if isinstance(value, list) else []
+            yield items
+            db.execute(
+                "INSERT INTO config (category, key, value) VALUES (?, ?, ?) "
+                "ON CONFLICT(category, key) DO UPDATE SET value=excluded.value",
+                (category, key, json.dumps(items, ensure_ascii=False)),
+            )
 
     def delete(self, category: str, key: str) -> bool:
         self._check_category(category)

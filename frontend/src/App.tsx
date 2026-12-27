@@ -9,10 +9,11 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { localSessionToken } from './api';
-import { AgentsPage, ConnectorsPage, MemoryPage, SkillsPage } from './components/Capabilities';
+import { AgentsPage, MemoryPage } from './components/Capabilities';
 import { CommandPalette } from './components/CommandPalette';
 import { ConfirmDialog, type ConfirmRequest } from './components/ConfirmDialog';
 import { Conversation } from './components/Conversation';
+import { ExtensionsPage } from './components/Extensions';
 import { Inspector } from './components/Inspector';
 import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
@@ -559,10 +560,13 @@ export function App() {
             <Inspector state={state} store={store} artifactPage />
           ) : route === 'memory' ? (
             <MemoryPage state={state} store={store} />
-          ) : route === 'skills' ? (
-            <SkillsPage state={state} store={store} />
-          ) : route === 'connectors' ? (
-            <ConnectorsPage state={state} store={store} />
+          ) : route === 'skills' || route === 'connectors' || route === 'plugins' ? (
+            <ExtensionsPage
+              route={route}
+              store={store}
+              onNotify={notify}
+              onConfirm={setConfirmRequest}
+            />
           ) : route === 'models' ? (
             <ModelsPage store={store} onNotify={notify} onConfirm={setConfirmRequest} />
           ) : (

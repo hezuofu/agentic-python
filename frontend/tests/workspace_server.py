@@ -1,5 +1,6 @@
 """Serve the built frontend with live FastAPI routes and a deterministic model."""
 
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,6 +24,7 @@ from api.main import create_app
 from api.services.artifacts import ArtifactStore
 from api.services.config import ConfigStore
 from api.services.models import ModelStore
+from api.services.plugins import PluginCatalog
 from api.services.storage import default_registry
 from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceStore
@@ -70,7 +72,7 @@ def app_for(root: Path):
     user = TenantPrincipal(
         "local",
         "operator",
-        {"chat": ("record", "lookup", "write_file"), "researcher": (), "writer": ()},
+        {"chat": ("load_skill", "record", "lookup", "write_file"), "researcher": (), "writer": ()},
         True,
     )
     registry = MCPRegistry().register(
@@ -96,6 +98,46 @@ def app_for(root: Path):
                 }
             )
     storage = default_registry(root / "artifacts.db", local_root=root / "local_files")
+    config = ConfigStore(root / "config.db")
+    plugins_root = root / "plugins"
+    demo = plugins_root / "demo-kit"
+    if not demo.exists():
+        (demo / "skills" / "report-writer").mkdir(parents=True, exist_ok=True)
+        (demo / "plugin.json").write_text(
+            json.dumps(
+                {
+                    "name": "演示套件",
+                    "description": "捆绑技能与 MCP 连接的本地插件包",
+                    "version": "1.0.0",
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (demo / "skills" / "report-writer" / "SKILL.md").write_text(
+            "---\n"
+            "name: report-writer\n"
+            "description: 按固定结构整理周报\n"
+            "version: 1.0.0\n"
+            "author: demo-kit\n"
+            "---\n"
+            "\n# 周报整理\n\n按「进展 / 风险 / 下周计划」三段输出。\n",
+            encoding="utf-8",
+        )
+        (demo / "mcp.json").write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "demo-mcp": {
+                            "url": "https://mcp.example.com/mcp",
+                            "allowed_tools": ["search"],
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+    plugins = PluginCatalog(plugins_root, config_store=config)
     app = create_app(
         lambda: AgentRuntime(agents["chat"].for_run()),
         authenticate={"workspace-test-token": user}.get,
@@ -108,7 +150,8 @@ def app_for(root: Path):
         capability_mcp=registry,
         direct_connector_tools=("lookup",),
         available_models=["agnes-3.0-flash", "fast-mini"],
-        config_store=ConfigStore(root / "config.db"),
+        config_store=config,
+        plugin_catalog=plugins,
         model_store=models,
         workspace_operator=(user.tenant_id, user.subject),
         storage_registry=storage,

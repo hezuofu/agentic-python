@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 import stat
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import asdict, dataclass
 from importlib import import_module
 from pathlib import Path
@@ -25,6 +25,8 @@ class SkillError(ValueError):
 class SkillMetadata:
     name: str
     description: str
+    version: str | None = None
+    author: str | None = None
 
 
 class LocalSkillCatalog:
@@ -96,6 +98,21 @@ class LocalSkillCatalog:
         _, content = await asyncio.to_thread(self._read, name, body=True)
         return content
 
+    async def read(self, name: str) -> str:
+        """Return the registered SKILL.md body for one skill."""
+        return await self._load_skill(name)
+
+    def subset(self, names: Iterable[str]) -> LocalSkillCatalog:
+        """Build a catalog restricted to the given registered skill names."""
+        chosen = [name for name in self._skills if name in set(names)]
+        return LocalSkillCatalog(
+            self._root,
+            chosen,
+            max_body_bytes=self._max_body_bytes,
+            permissions=self._permissions,
+            needs_approval=self._needs_approval,
+        )
+
     def as_function_tools(self) -> tuple[FunctionTool, ...]:
         if not self._skills:
             return ()
@@ -137,4 +154,75 @@ def _read_metadata(stream: BinaryIO, name: str, yaml: ModuleType) -> SkillMetada
     description = data.get("description")
     if not isinstance(description, str) or not description.strip() or len(description) > 1024:
         raise SkillError(f"Skill description must contain 1 to 1024 characters: {name}")
-    return SkillMetadata(name, description.strip())
+    optional: dict[str, str | None] = {}
+    for field, limit in (("version", 64), ("author", 128)):
+        value = data.get(field)
+        if value is None:
+            optional[field] = None
+        elif isinstance(value, str) and value.strip() and len(value) <= limit:
+            optional[field] = value.strip()
+        else:
+            raise SkillError(f"Skill {field} must contain 1 to {limit} characters: {name}")
+    return SkillMetadata(name, description.strip(), optional["version"], optional["author"])
+
+
+class CompositeSkillCatalog:
+    """Merge several skill catalogs behind one load_skill tool; names must be unique."""
+
+    def __init__(self, catalogs: Iterable[LocalSkillCatalog]) -> None:
+        self._catalogs = list(catalogs)
+        self._owners: dict[str, LocalSkillCatalog] = {}
+        for catalog in self._catalogs:
+            for metadata in catalog.metadata:
+                if metadata.name in self._owners:
+                    raise SkillError(f"Duplicate skill: {metadata.name}")
+                self._owners[metadata.name] = catalog
+        self._permissions = (
+            frozenset().union(*(catalog._permissions for catalog in self._catalogs))
+            if self._catalogs
+            else frozenset()
+        )
+        self._needs_approval = any(catalog._needs_approval for catalog in self._catalogs)
+
+    @property
+    def metadata(self) -> tuple[SkillMetadata, ...]:
+        return tuple(metadata for catalog in self._catalogs for metadata in catalog.metadata)
+
+    async def read(self, name: str) -> str:
+        owner = self._owners.get(name)
+        if owner is None:
+            raise SkillError("Unknown skill name")
+        return await owner._load_skill(name)
+
+    def excluding(self, names: Collection[str]) -> CompositeSkillCatalog:
+        """Return a catalog without the named skills, rebuilt from the same sources."""
+        blocked = set(names)
+        return CompositeSkillCatalog(
+            [
+                catalog.subset([m.name for m in catalog.metadata if m.name not in blocked])
+                for catalog in self._catalogs
+            ]
+        )
+
+    def as_function_tools(self) -> tuple[FunctionTool, ...]:
+        if not self._owners:
+            return ()
+        catalog = json.dumps([asdict(metadata) for metadata in self.metadata], ensure_ascii=False)
+        return (
+            FunctionTool(
+                "load_skill",
+                self._load_skill,
+                "Read the instructions for one registered skill when relevant. Skills: " + catalog,
+                parameters={
+                    "type": "object",
+                    "properties": {"name": {"type": "string", "enum": list(self._owners)}},
+                    "required": ["name"],
+                    "additionalProperties": False,
+                },
+                permissions=self._permissions,
+                needs_approval=self._needs_approval,
+            ),
+        )
+
+    async def _load_skill(self, name: str) -> str:
+        return await self.read(name)

@@ -5,6 +5,8 @@ import type {
   Artifact,
   ChatRequest,
   Connector,
+  ConnectorServer,
+  ConnectorServerPayload,
   Decision,
   History,
   Json,
@@ -12,8 +14,10 @@ import type {
   ModelInfo,
   Orchestration,
   OrchestrationEvent,
+  PluginInfo,
   Project,
   Skill,
+  SkillDetail,
   RunEvent,
   RunStatus,
   Session,
@@ -226,11 +230,56 @@ export class WorkspaceApi {
   skills() {
     return this.json<Skill[]>('/skills');
   }
+  skillDetail(name: string) {
+    return this.json<SkillDetail>(`/skills/${encodeURIComponent(name)}`);
+  }
+  toggleSkill(name: string, enabled: boolean) {
+    return this.json<Skill>(`/skills/${encodeURIComponent(name)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    });
+  }
   connectors() {
     return this.json<Connector[]>('/connectors');
   }
   callConnector(name: string, args: Record<string, Json>) {
     return this.post<Json>(`/connectors/${encodeURIComponent(name)}/call`, { arguments: args });
+  }
+  mcpServers() {
+    return this.json<ConnectorServer[]>('/connectors/servers');
+  }
+  createMcpServer(payload: ConnectorServerPayload) {
+    return this.post<ConnectorServer>('/connectors/servers', payload);
+  }
+  updateMcpServer(id: string, payload: Partial<ConnectorServerPayload>) {
+    return this.json<ConnectorServer>(`/connectors/servers/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+  deleteMcpServer(id: string) {
+    return this.request(`/connectors/servers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+  testMcpServer(id: string) {
+    return this.post<ConnectorServer>(`/connectors/servers/${encodeURIComponent(id)}/test`, {});
+  }
+  callMcpTool(serverId: string, tool: string, args: Record<string, Json>) {
+    return this.post<Json>(
+      `/connectors/servers/${encodeURIComponent(serverId)}/tools/${encodeURIComponent(tool)}/call`,
+      { arguments: args },
+    );
+  }
+  plugins() {
+    return this.json<PluginInfo[]>('/plugins');
+  }
+  togglePlugin(id: string, enabled: boolean) {
+    return this.json<PluginInfo>(`/plugins/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    });
+  }
+  rescanPlugins() {
+    return this.post<PluginInfo[]>('/plugins/rescan', {});
   }
   agents() {
     return this.json<AgentInfo[]>('/agents');

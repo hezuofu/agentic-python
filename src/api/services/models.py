@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import os
 import sqlite3
@@ -13,6 +11,7 @@ from uuid import uuid4
 
 from agentic.models import ChatCompletionsHTTPModel
 from api.schemas.capabilities import ModelView
+from api.services.secrets import SecretError, decrypt_secret, encrypt_secret
 
 _PARAMS = frozenset(
     {
@@ -45,37 +44,15 @@ class ModelRecord:
     enabled: bool
 
 
-def _secret() -> bytes:
-    seed = os.getenv("AGENTIC_API_TOKEN") or os.getenv("AGENT_MODEL_API_KEY") or "agentic-local"
-    return hashlib.sha256(seed.encode("utf-8")).digest()
-
-
 def _encrypt(plain: str) -> bytes:
-    """Lightweight local-at-rest obfuscation using a process-independent derived key."""
-    data = plain.encode("utf-8")
-    nonce = os.urandom(16)
-    key = _secret()
-    blocks = (len(data) + 31) // 32
-    stream = b"".join(
-        hashlib.sha256(key + nonce + index.to_bytes(4, "big")).digest() for index in range(blocks)
-    )
-    cipher = bytes(a ^ b for a, b in zip(data, stream, strict=False))
-    mac = hmac.new(key, nonce + cipher, hashlib.sha256).digest()
-    return nonce + mac + cipher
+    return encrypt_secret(plain)
 
 
 def _decrypt(blob: bytes) -> str:
-    if len(blob) < 48:
-        raise ModelStoreError("invalid_model_key", 500)
-    nonce, mac, cipher = blob[:16], blob[16:48], blob[48:]
-    if not hmac.compare_digest(mac, hmac.new(_secret(), nonce + cipher, hashlib.sha256).digest()):
-        raise ModelStoreError("invalid_model_key", 500)
-    key = _secret()
-    blocks = (len(cipher) + 31) // 32
-    stream = b"".join(
-        hashlib.sha256(key + nonce + index.to_bytes(4, "big")).digest() for index in range(blocks)
-    )
-    return bytes(a ^ b for a, b in zip(cipher, stream, strict=False)).decode("utf-8")
+    try:
+        return decrypt_secret(blob)
+    except SecretError:
+        raise ModelStoreError("invalid_model_key", 500) from None
 
 
 class ModelStore:

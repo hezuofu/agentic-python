@@ -20,6 +20,7 @@ from api.routers import approvals, chat, controls, tasks
 from api.routers.artifacts import artifact_router
 from api.routers.capabilities import capabilities_router
 from api.routers.config import config_router
+from api.routers.extensions import extensions_router
 from api.routers.files import files_router
 from api.routers.models import models_router
 from api.routers.workspace import workspace_router
@@ -29,9 +30,12 @@ from api.services.capabilities import (
     ConnectorBrowser,
     MemoryBrowser,
     SkillBrowser,
+    SkillRuntimeSource,
 )
 from api.services.config import ConfigStore
+from api.services.connectors import MCPServerService
 from api.services.models import ModelStore
+from api.services.plugins import PluginCatalog
 from api.services.runs import RunService
 from api.services.storage import StorageRegistry
 from api.services.task_store import SQLiteTaskStore
@@ -52,9 +56,11 @@ def create_app(
     artifact_store: ArtifactStore | None = None,
     task_store: SQLiteTaskStore | None = None,
     skill_catalog: LocalSkillCatalog | None = None,
+    plugin_catalog: PluginCatalog | None = None,
     capability_memory_db: str | None = None,
     capability_agents: Mapping[str, Agent] | None = None,
     capability_mcp: MCPRegistry | None = None,
+    mcp_servers: MCPServerService | None = None,
     direct_connector_tools: Iterable[str] = (),
     capability_namespace: str = "default",
     available_models: Iterable[str] | None = None,
@@ -82,6 +88,8 @@ def create_app(
         authenticate is None or runtime_factory is not None or tenant_runtime_factory is not None
     ):
         raise ValueError("A skill catalog requires the authenticated default runtime")
+    if plugin_catalog is not None and authenticate is None:
+        raise ValueError("Plugin catalog requires authentication")
     if authenticate is not None and (not callable(authenticate) or not tenant_agent.strip()):
         raise ValueError("Configure an authenticator and an entry agent")
     if capability_memory_db is not None and authenticate is None:
@@ -90,18 +98,24 @@ def create_app(
         raise ValueError("Capability agents require authentication")
     if capability_mcp is not None and authenticate is None:
         raise ValueError("Capability connectors require authentication")
+    if mcp_servers is not None and authenticate is None:
+        raise ValueError("MCP connector servers require authentication")
     if config_store is not None and authenticate is None:
         raise ValueError("Config routes require authentication")
     if model_store is not None and authenticate is None:
         raise ValueError("Model routes require authentication")
-    if (config_store is not None or model_store is not None) and workspace_operator is None:
-        raise ValueError("Config and model management require an explicit workspace operator")
+    if workspace_operator is None and any(
+        store is not None for store in (config_store, model_store, plugin_catalog, mcp_servers)
+    ):
+        raise ValueError("Workspace management requires an explicit workspace operator")
     if model_store is not None:
         model_store.seed_from_env()
+    direct_tools = frozenset(direct_connector_tools)
+    skill_source = SkillRuntimeSource(skill_catalog, plugin_catalog, config_store)
     factory, limits, model_catalog = resolve_defaults(
         runtime_factory,
         use_default_runtime=tenant_runtime_factory is None,
-        skill_catalog=skill_catalog,
+        skill_catalog=skill_source,
         limits=limits,
         available_models=available_models,
         model_factory=model_store.build_model if model_store is not None else None,
@@ -155,6 +169,7 @@ def create_app(
             artifact_store.use_registry(storage_registry)
         app.include_router(artifact_router(artifact_store, identity))
         app.include_router(files_router(artifact_store, identity))
+    operator = None
     if workspace_operator is not None:
         operator = operator_dependency(identity, workspace_operator)
         if config_store is not None:
@@ -167,18 +182,39 @@ def create_app(
         if capability_memory_db
         else None
     )
+    skill_browser = SkillBrowser(
+        skill_catalog, tenant_agent, plugins=plugin_catalog, config=config_store
+    )
+    server_service = mcp_servers or (
+        MCPServerService(
+            config_store,
+            builtin_registry=capability_mcp,
+            agent=tenant_agent,
+            direct_tools=direct_tools,
+            plugins=plugin_catalog,
+        )
+        if config_store is not None
+        else None
+    )
     capability_router = capabilities_router(
         memory_browser=memory_browser,
-        skills=SkillBrowser(skill_catalog, tenant_agent),
-        connectors=ConnectorBrowser(
-            capability_mcp, tenant_agent, direct_connector_tools, limits.run_timeout
-        ),
+        skills=skill_browser,
+        connectors=ConnectorBrowser(capability_mcp, tenant_agent, direct_tools, limits.run_timeout),
         agents=AgentBrowser(capability_agents, tenant_agent),
         models=catalog,
         identity=identity,
     )
     if capability_router.routes:
         app.include_router(capability_router)
+    app.include_router(
+        extensions_router(
+            skills=skill_browser,
+            mcp_servers=server_service,
+            plugins=plugin_catalog,
+            identity=identity,
+            operator=operator,
+        )
+    )
 
     @app.get("/health")
     async def health() -> dict[str, str]:

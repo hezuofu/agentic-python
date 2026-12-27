@@ -7,9 +7,8 @@ from functools import partial
 from agentic import Agent, AgentRuntime, ContextBudget, RuntimeComponents
 from agentic.memory import MemoryPlugin, SQLiteLongTermMemory
 from agentic.models import ChatCompletionsHTTPModel
-from agentic.skills import LocalSkillCatalog
 from api.limits import ChatLimits
-from api.services.capabilities import ModelCatalog
+from api.services.capabilities import ModelCatalog, SkillRuntimeSource
 
 
 def _context_budget_from_env() -> ContextBudget | None:
@@ -32,18 +31,19 @@ def _context_budget_from_env() -> ContextBudget | None:
 
 def _default_runtime(
     context_budget: ContextBudget | None,
-    skill_catalog: LocalSkillCatalog | None,
+    skill_catalog: SkillRuntimeSource,
     model_factory: Callable[[str | None], ChatCompletionsHTTPModel] | None = None,
     model_name: str | None = None,
 ) -> AgentRuntime:
     db_path = os.getenv("AGENTIC_MEMORY_DB_PATH", "").strip()
     plugins = [MemoryPlugin(SQLiteLongTermMemory(db_path))] if db_path else []
     model = model_factory(model_name) if model_factory else ChatCompletionsHTTPModel.from_env()
+    active = skill_catalog.active()
     return AgentRuntime(
         Agent(
             "chat",
             model=model,
-            tool_sets=skill_catalog if skill_catalog is not None else [],
+            tool_sets=active if active is not None else [],
         ),
         plugins=plugins,
         components=RuntimeComponents(context_budget=context_budget),
@@ -54,7 +54,7 @@ def resolve_defaults(
     runtime_factory: Callable[[], AgentRuntime] | None,
     *,
     use_default_runtime: bool,
-    skill_catalog: LocalSkillCatalog | None,
+    skill_catalog: SkillRuntimeSource,
     limits: ChatLimits | None,
     available_models: Iterable[str] | None,
     model_factory: Callable[[str | None], ChatCompletionsHTTPModel] | None = None,

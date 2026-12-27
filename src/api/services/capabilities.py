@@ -9,14 +9,14 @@ import sqlite3
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agentic.agent import Agent
 from agentic.mcp import MCPRegistry
 from agentic.memory import SQLiteLongTermMemory
 from agentic.memory.long_term import MemoryRecord
 from agentic.orchestration import AgentTask, ParallelAgents
-from agentic.skills import LocalSkillCatalog
+from agentic.skills import CompositeSkillCatalog, LocalSkillCatalog, SkillError, SkillMetadata
 from agentic.tenancy import TenantAccessDenied, TenantPrincipal, _check_agent, tenant_scope
 from api.schemas.capabilities import (
     AgentOutcomeView,
@@ -24,8 +24,13 @@ from api.schemas.capabilities import (
     ConnectorView,
     MemoryView,
     ModelView,
+    SkillDetailView,
     SkillView,
 )
+
+if TYPE_CHECKING:
+    from api.services.config import ConfigStore
+    from api.services.plugins import PluginCatalog
 
 
 class ModelCatalog:
@@ -133,20 +138,197 @@ class MemoryBrowser:
             return bool(await self._memory().delete(key))
 
 
+_DISABLED_SKILLS_KEY = "skills.disabled"
+
+
+def _disabled_names(config: ConfigStore | None) -> set[str]:
+    if config is None:
+        return set()
+    raw = config.get("capabilities").get(_DISABLED_SKILLS_KEY)
+    if not isinstance(raw, list):
+        return set()
+    return {item for item in raw if isinstance(item, str)}
+
+
 class SkillBrowser:
-    def __init__(self, catalog: LocalSkillCatalog | None, agent: str) -> None:
+    """List, inspect and toggle builtin and plugin skills for the tenant agent."""
+
+    def __init__(
+        self,
+        catalog: LocalSkillCatalog | None,
+        agent: str,
+        *,
+        plugins: PluginCatalog | None = None,
+        config: ConfigStore | None = None,
+    ) -> None:
         self._catalog = catalog
         self._agent = agent
+        self._plugins = plugins
+        self._config = config
+
+    def _allowed(self, principal: TenantPrincipal | None) -> bool:
+        return principal is not None and "load_skill" in principal.agents.get(self._agent, ())
+
+    def _builtin_skill(self, name: str) -> SkillMetadata | None:
+        if self._catalog is None:
+            return None
+        return next((item for item in self._catalog.metadata if item.name == name), None)
 
     def list(self, principal: TenantPrincipal | None) -> list[SkillView]:
-        if self._catalog is None or principal is None:
+        if not self._allowed(principal):
             return []
-        if "load_skill" not in principal.agents.get(self._agent, ()):
-            return []
-        return [
-            SkillView(name=item.name, description=item.description)
-            for item in self._catalog.metadata
-        ]
+        disabled = _disabled_names(self._config)
+        views: list[SkillView] = []
+        if self._catalog is not None:
+            views.extend(
+                SkillView(
+                    name=item.name,
+                    description=item.description,
+                    version=item.version,
+                    author=item.author,
+                    source="builtin",
+                    plugin_id=None,
+                    enabled=item.name not in disabled,
+                )
+                for item in self._catalog.metadata
+            )
+        if self._plugins is not None:
+            for record, skill in self._plugins.skills():
+                views.append(
+                    SkillView(
+                        name=skill.name,
+                        description=skill.description,
+                        version=skill.version,
+                        author=skill.author,
+                        source="plugin",
+                        plugin_id=record.id,
+                        enabled=(
+                            skill.name not in disabled and self._plugins.plugin_enabled(record.id)
+                        ),
+                    )
+                )
+        return views
+
+    async def detail(self, principal: TenantPrincipal | None, name: str) -> SkillDetailView:
+        if not self._allowed(principal):
+            raise CapabilityError("skill_forbidden", 403)
+        disabled = _disabled_names(self._config)
+        builtin = self._builtin_skill(name)
+        if builtin is not None:
+            assert self._catalog is not None
+            try:
+                content = await self._catalog.read(name)
+            except SkillError:
+                raise CapabilityError("skill_unreadable", 422) from None
+            return SkillDetailView(
+                name=builtin.name,
+                description=builtin.description,
+                version=builtin.version,
+                author=builtin.author,
+                source="builtin",
+                plugin_id=None,
+                enabled=name not in disabled,
+                content=content,
+            )
+        if self._plugins is not None:
+            try:
+                record, skill, content = await self._plugins.read_skill(name)
+            except CapabilityError:
+                raise CapabilityError("skill_not_found", 404) from None
+            return SkillDetailView(
+                name=skill.name,
+                description=skill.description,
+                version=skill.version,
+                author=skill.author,
+                source="plugin",
+                plugin_id=record.id,
+                enabled=skill.name not in disabled and self._plugins.plugin_enabled(record.id),
+                content=content,
+            )
+        raise CapabilityError("skill_not_found", 404)
+
+    def set_enabled(self, principal: TenantPrincipal | None, name: str, enabled: bool) -> SkillView:
+        if not self._allowed(principal):
+            raise CapabilityError("skill_forbidden", 403)
+        plugin_owned = None
+        if self._builtin_skill(name) is None:
+            if self._plugins is None:
+                raise CapabilityError("skill_not_found", 404)
+            match = next(
+                ((record, skill) for record, skill in self._plugins.skills() if skill.name == name),
+                None,
+            )
+            if match is None:
+                raise CapabilityError("skill_not_found", 404)
+            plugin_owned = match
+        if self._config is None:
+            raise CapabilityError("config_unavailable", 409)
+        disabled = _disabled_names(self._config)
+        if enabled:
+            disabled.discard(name)
+        else:
+            disabled.add(name)
+        self._config.put("capabilities", {_DISABLED_SKILLS_KEY: sorted(disabled)})
+        if plugin_owned is not None:
+            record, skill = plugin_owned
+            return SkillView(
+                name=skill.name,
+                description=skill.description,
+                version=skill.version,
+                author=skill.author,
+                source="plugin",
+                plugin_id=record.id,
+                enabled=enabled and self._plugins.plugin_enabled(record.id),
+            )
+        builtin = self._builtin_skill(name)
+        assert builtin is not None
+        return SkillView(
+            name=builtin.name,
+            description=builtin.description,
+            version=builtin.version,
+            author=builtin.author,
+            source="builtin",
+            plugin_id=None,
+            enabled=enabled,
+        )
+
+
+class SkillRuntimeSource:
+    """Resolve the active skill catalog per run, honoring disabled skills and plugins."""
+
+    def __init__(
+        self,
+        builtin: LocalSkillCatalog | None,
+        plugins: PluginCatalog | None = None,
+        config: ConfigStore | None = None,
+    ) -> None:
+        self._builtin = builtin
+        self._plugins = plugins
+        self._config = config
+
+    def active(self) -> CompositeSkillCatalog | None:
+        disabled = _disabled_names(self._config)
+        catalogs: list[LocalSkillCatalog] = []
+        if self._builtin is not None:
+            subset = self._builtin.subset(
+                [item.name for item in self._builtin.metadata if item.name not in disabled]
+            )
+            if subset.metadata:
+                catalogs.append(subset)
+        if self._plugins is not None:
+            for record in self._plugins.list():
+                if record.error is not None or record.catalog is None:
+                    continue
+                if not self._plugins.plugin_enabled(record.id):
+                    continue
+                subset = record.catalog.subset(
+                    [skill.name for skill in record.skills if skill.name not in disabled]
+                )
+                if subset.metadata:
+                    catalogs.append(subset)
+        if not catalogs:
+            return None
+        return CompositeSkillCatalog(catalogs)
 
 
 class ConnectorBrowser:

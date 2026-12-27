@@ -137,7 +137,17 @@ async def test_skills_and_connectors_list(tmp_path, auth):
         assert denied.status_code == 403
         skills = await client.get("/v1/skills", headers=auth)
         assert skills.status_code == 200
-        assert skills.json() == [{"name": "draft", "description": "Draft a reply"}]
+        assert skills.json() == [
+            {
+                "name": "draft",
+                "description": "Draft a reply",
+                "version": None,
+                "author": None,
+                "source": "builtin",
+                "plugin_id": None,
+                "enabled": True,
+            }
+        ]
 
         connectors = await client.get("/v1/connectors", headers=auth)
         assert connectors.status_code == 200
@@ -146,7 +156,9 @@ async def test_skills_and_connectors_list(tmp_path, auth):
         malformed = await client.post("/v1/connectors/lookup/call", json={}, headers=auth)
         assert malformed.status_code == 422
 
-        called = await client.post("/v1/connectors/lookup/call", json={"arguments": {}}, headers=auth)
+        called = await client.post(
+            "/v1/connectors/lookup/call", json={"arguments": {}}, headers=auth
+        )
         assert called.status_code == 200, called.text
         assert called.json() == "ok"
 

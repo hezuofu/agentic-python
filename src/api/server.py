@@ -16,6 +16,7 @@ from api.main import create_app
 from api.services.artifacts import ArtifactStore
 from api.services.config import ConfigStore
 from api.services.models import ModelStore
+from api.services.plugins import PluginCatalog
 from api.services.storage import default_registry
 from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceStore
@@ -34,7 +35,14 @@ def create_server() -> FastAPI:
     if bool(skill_root) != bool(skill_names):
         raise ValueError("Configure both AGENTIC_SKILLS_DIR and AGENTIC_SKILLS")
     catalog = LocalSkillCatalog(skill_root, skill_names, permissions=()) if skill_names else None
-    grants = frozenset({"load_skill"}) if catalog is not None else frozenset()
+    config_store = ConfigStore(root / "config.db")
+    plugins_dir = os.environ.get("AGENTIC_PLUGINS_DIR", "").strip() or str(root / "plugins")
+    plugins = PluginCatalog(
+        plugins_dir,
+        config_store=config_store,
+        reserved_skills=tuple(item.name for item in catalog.metadata) if catalog else (),
+    )
+    grants = frozenset({"load_skill"})
 
     # Specialist agents are opt-in via AGENTIC_AGENTS (comma-separated names)
     # and run only through the bounded orchestration endpoint, never on the
@@ -61,7 +69,6 @@ def create_server() -> FastAPI:
                 ),
             )
     principal = TenantPrincipal("local", "operator", agent_grants, True)
-    config_store = ConfigStore(root / "config.db")
     local_root = os.environ.get("AGENTIC_FILES_LOCAL_DIR", "").strip() or str(root / "local_files")
     registry = default_registry(root / "artifacts.db", local_root=local_root)
 
@@ -80,6 +87,7 @@ def create_server() -> FastAPI:
         task_store=SQLiteTaskStore(root / "tasks.db"),
         checkpoint_store=SQLiteRunCheckpointStore(root / "runs.db", revision="workspace-v1"),
         skill_catalog=catalog,
+        plugin_catalog=plugins,
         capability_memory_db=str(root / "memory.db"),
         capability_agents=agents or None,
         config_store=config_store,

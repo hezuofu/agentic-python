@@ -1,21 +1,17 @@
 import {
   Bot,
   Brain,
-  ChevronRight,
   CircleCheck,
   CirclePause,
   CircleX,
   GitBranch,
   LoaderCircle,
   Play,
-  Plug,
   Plus,
-  Puzzle,
   RefreshCw,
   Search,
   Square,
   Trash2,
-  Wrench,
   Zap,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -23,11 +19,9 @@ import type {
   AgentInfo,
   AgentOutcome,
   AgentTaskSpec,
-  Connector,
   Json,
   Memory,
   OrchestrationEvent,
-  Skill,
 } from '../contracts';
 import type { WorkspaceStore } from '../workspaceStore';
 import { display } from '../workspaceStore';
@@ -188,130 +182,6 @@ export function MemoryPage({ state, store }: { state: State; store: WorkspaceSto
         <div className="empty-state">
           <Brain />
           <p>{query.trim() ? '没有匹配的记忆' : '还没有记住任何内容'}</p>
-        </div>
-      )}
-    </main>
-  );
-}
-
-export function SkillsPage({ state, store }: { state: State; store: WorkspaceStore }) {
-  const skills: Skill[] = state.skills;
-  return (
-    <main className="page">
-      <PageHead
-        icon={Puzzle}
-        title="技能"
-        subtitle={`${skills.length} 个可用技能`}
-        onRefresh={() => void store.action(() => store.loadSkills(), false)}
-      />
-      <ul className="card-grid cap-list">
-        {skills.map((skill) => (
-          <li key={skill.name} className="item-card">
-            <div className="item-head">
-              <span className="item-icon">
-                <Puzzle />
-              </span>
-              <strong>{skill.name}</strong>
-              <span className="tag">SKILL.md</span>
-            </div>
-            <p className="muted small">{skill.description}</p>
-          </li>
-        ))}
-      </ul>
-      {!skills.length && (
-        <div className="empty-state">
-          <Puzzle />
-          <p>还没有配置技能。设置 AGENTIC_SKILLS_DIR 与 AGENTIC_SKILLS 后即可在此看到。</p>
-        </div>
-      )}
-    </main>
-  );
-}
-
-export function ConnectorsPage({ state, store }: { state: State; store: WorkspaceStore }) {
-  const connectors: Connector[] = state.connectors;
-  const [open, setOpen] = useState<string | null>(null);
-  const [args, setArgs] = useState('{}');
-  const [output, setOutput] = useState('');
-  return (
-    <main className="page">
-      <PageHead
-        icon={Plug}
-        title="连接器"
-        subtitle={`${connectors.length} 个 MCP 工具`}
-        onRefresh={() => void store.action(() => store.loadConnectors(), false)}
-      />
-      <ul className="card-list cap-list">
-        {connectors.map((tool) => (
-          <li key={tool.name} className="item-card">
-            <button
-              type="button"
-              className="item-toggle"
-              aria-expanded={open === tool.name}
-              onClick={() => setOpen(open === tool.name ? null : tool.name)}
-            >
-              <span className="item-icon">
-                <Wrench />
-              </span>
-              <span className="item-title">
-                <strong>{tool.name}</strong>
-                <small className="muted">{tool.description}</small>
-              </span>
-              <ChevronRight className="chevron" />
-            </button>
-            {open === tool.name && (
-              <div className="item-body">
-                {tool.input_schema && (
-                  <div className="tool-field">
-                    <span className="tool-label">输入结构</span>
-                    <pre>{display(tool.input_schema)}</pre>
-                  </div>
-                )}
-                <div className="tool-field">
-                  <span className="tool-label">调用参数（JSON）</span>
-                  <textarea
-                    aria-label={`调用参数 ${tool.name}`}
-                    value={args}
-                    onChange={(event) => setArgs(event.target.value)}
-                    rows={3}
-                  />
-                </div>
-                <div className="form-actions">
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={!tool.callable}
-                    onClick={() =>
-                      void store.action(async () => {
-                        let parsed: Record<string, Json> = {};
-                        try {
-                          parsed = JSON.parse(args);
-                        } catch {
-                          throw new Error('参数必须是合法的 JSON');
-                        }
-                        const result = await store.callConnector(tool.name, parsed);
-                        setOutput(display(result));
-                      })
-                    }
-                  >
-                    调用工具
-                  </button>
-                </div>
-                {output && (
-                  <div className="tool-field">
-                    <span className="tool-label">返回结果</span>
-                    <pre className="cap-output">{output}</pre>
-                  </div>
-                )}
-              </div>
-            )}
-          </li>
-        ))}
-      </ul>
-      {!connectors.length && (
-        <div className="empty-state">
-          <Plug />
-          <p>还没有注册 MCP 连接器</p>
         </div>
       )}
     </main>

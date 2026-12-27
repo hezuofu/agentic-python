@@ -33,6 +33,8 @@ const defaults = {
     activeProfileId: 'default',
   },
   shortcuts: { pins: [] },
+  capabilities: { 'skills.disabled': [], 'plugins.disabled': [] },
+  mcp: { servers: [] },
 };
 
 export async function resetConfig(request: APIRequestContext) {

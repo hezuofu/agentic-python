@@ -93,6 +93,14 @@ export interface Memory {
 export interface Skill {
   name: string;
   description: string;
+  version: string | null;
+  author: string | null;
+  source: 'builtin' | 'plugin';
+  plugin_id: string | null;
+  enabled: boolean;
+}
+export interface SkillDetail extends Skill {
+  content: string;
 }
 export interface Connector {
   callable: boolean;
@@ -100,6 +108,45 @@ export interface Connector {
   description: string;
   input_schema: Record<string, Json> | null;
   annotations: Record<string, Json> | null;
+}
+export type ConnectorTool = Connector;
+export interface ConnectorServer {
+  id: string;
+  name: string;
+  description: string;
+  transport: string;
+  url: string | null;
+  status: 'connected' | 'idle' | 'disabled' | 'error';
+  error: string | null;
+  enabled: boolean;
+  read_only: boolean;
+  builtin: boolean;
+  source: 'builtin' | 'custom' | 'plugin';
+  plugin_id: string | null;
+  has_auth: boolean;
+  header_names: string[];
+  allowed_tools: string[];
+  timeout_ms: number | null;
+  tools: ConnectorTool[];
+}
+export interface ConnectorServerPayload {
+  name: string;
+  description?: string;
+  url: string;
+  headers?: Record<string, string>;
+  allowed_tools?: string[];
+  timeout_ms?: number | null;
+  enabled?: boolean;
+}
+export interface PluginInfo {
+  id: string;
+  name: string;
+  description: string;
+  version: string | null;
+  enabled: boolean;
+  error: string | null;
+  skills: string[];
+  connectors: string[];
 }
 export interface AgentInfo {
   name: string;

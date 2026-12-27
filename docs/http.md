@@ -240,6 +240,15 @@ The example has no tools by default. To enable server-owned skills, install
 Restart the example after changing the catalog. The authenticated agent can load
 registered instructions through `load_skill` when relevant to the conversation.
 
+The workspace scans plugins from `AGENTIC_PLUGINS_DIR` (default: `plugins`
+inside `AGENTIC_API_HOME`). Rescanning makes newly discovered, enabled skills
+available to subsequent default-runtime chats without restarting the server.
+Reading skill details requires the `load_skill` grant. Skill toggles, plugin
+management, and MCP server management, probing, and tool calls require the
+workspace operator. Built-in tool calls also honor their direct-call allowlist
+and the caller's tool grants. When changing an authenticated MCP server URL,
+send fresh `headers` or explicitly send `{}` to remove the old headers.
+
 The composer exposes model, permission, working-directory, file and voice
 controls. The local workspace seeds its model catalog from `AGENT_MODEL_MODEL`
 and the optional comma-separated `AGENT_MODEL_ALTERNATIVES`. `GET /v1/models`
