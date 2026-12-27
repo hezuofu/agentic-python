@@ -210,3 +210,80 @@ interface Activity {
   error: RunError;
 }
 export type RunEvent = { [K in keyof Activity]: { name: K; data: Activity[K] } }[keyof Activity];
+
+export interface KnowledgeFolder {
+  id: string;
+  parent_id: string | null;
+  name: string;
+  document_count: number;
+  created_at: string;
+}
+export type KnowledgeSource = 'created' | 'upload' | 'link' | 'artifact';
+export interface KnowledgeDocument {
+  id: string;
+  folder_id: string | null;
+  name: string;
+  media_type: string;
+  size: number;
+  uri: string | null;
+  etag?: string | null;
+  source: KnowledgeSource;
+  url: string | null;
+  favorite: boolean;
+  created_at: string;
+  updated_at: string;
+  opened_at: string;
+}
+export interface KnowledgeDocumentDetail extends KnowledgeDocument {
+  text: string;
+}
+export interface KnowledgeTaskGroup {
+  key: string;
+  run_id: string;
+  session_id: string | null;
+  title: string;
+  artifacts: Artifact[];
+}
+
+export type ScheduleKind = 'once' | 'interval' | 'daily' | 'weekly' | 'monthly';
+export interface ScheduleTrigger {
+  kind: ScheduleKind;
+  run_at?: string | null;
+  time_of_day?: string | null;
+  weekdays?: number[] | null;
+  day_of_month?: number | null;
+  interval_minutes?: number | null;
+}
+export interface Schedule {
+  id: string;
+  name: string;
+  prompt: string;
+  model: string | null;
+  trigger: ScheduleTrigger;
+  enabled: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_status: Task['status'] | null;
+  created_at: string;
+  updated_at: string;
+}
+export type ScheduleRunTrigger = 'schedule' | 'manual';
+export interface ScheduleRun {
+  id: string;
+  schedule_id: string;
+  run_id: string;
+  trigger: ScheduleRunTrigger;
+  status: Task['status'];
+  scheduled_for: string | null;
+  created_at: string;
+}
+export interface ScheduleDetail extends Schedule {
+  runs: ScheduleRun[];
+}
+export interface SchedulePayload {
+  name: string;
+  prompt: string;
+  model?: string | null;
+  trigger: ScheduleTrigger;
+  enabled?: boolean;
+}

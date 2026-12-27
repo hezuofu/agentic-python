@@ -123,11 +123,11 @@ test('manages custom MCP connectors and calls builtin tools', async ({ page }) =
   await expect(pluginServer.getByRole('button', { name: '编辑连接器 demo-mcp' })).toHaveCount(0);
 });
 
-test('manages models from the sidebar and settings', async ({ page }) => {
+test('manages models from settings only', async ({ page }) => {
   await unlock(page);
-  await page.getByRole('link', { name: '模型', exact: true }).click();
-  await expect(page).toHaveURL(/#\/models$/);
-  await expect(page.getByRole('main').getByRole('heading', { name: '模型管理' })).toBeVisible();
+  await expect(page.getByRole('link', { name: '模型', exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: '模型', exact: true }).click();
 
   const name = `ui-model-${Date.now()}`;
   await page.getByRole('button', { name: '新增模型' }).click();
@@ -151,13 +151,10 @@ test('manages models from the sidebar and settings', async ({ page }) => {
   await card.getByRole('button', { name: `停用模型 ${name}` }).click();
   await expect(card).toContainText('已停用');
   await card.getByRole('button', { name: `启用模型 ${name}` }).click();
-
-  await page.getByRole('link', { name: '设置', exact: true }).click();
-  await page.getByRole('button', { name: '模型', exact: true }).click();
-  await expect(card).toBeVisible();
   await page.getByRole('button', { name: '关闭设置' }).click();
 
-  await page.getByRole('link', { name: '模型', exact: true }).click();
+  await page.goto('/#/models');
+  await expect(card).toBeVisible();
   await card.getByRole('button', { name: `删除模型 ${name}` }).click();
   await page.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click();
   await expect(card).toHaveCount(0);

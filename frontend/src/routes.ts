@@ -1,6 +1,8 @@
 export const baseRoutes = [
   'sessions',
+  'schedules',
   'tasks',
+  'knowledge',
   'artifacts',
   'memory',
   'skills',
@@ -22,7 +24,9 @@ export const routes: readonly Route[] = [...baseRoutes, ...overlayRoutes];
 
 export const pageTitles: Record<Route, string> = {
   sessions: '对话',
+  schedules: '定时任务',
   tasks: '后台任务',
+  knowledge: '知识库',
   artifacts: '产物',
   memory: '记忆',
   skills: '扩展',

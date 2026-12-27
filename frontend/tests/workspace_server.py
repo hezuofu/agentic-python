@@ -23,8 +23,10 @@ from agentic.tenancy import TenantPrincipal
 from api.main import create_app
 from api.services.artifacts import ArtifactStore
 from api.services.config import ConfigStore
+from api.services.knowledge import KnowledgeService
 from api.services.models import ModelStore
 from api.services.plugins import PluginCatalog
+from api.services.schedules import ScheduleService
 from api.services.storage import default_registry
 from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceStore
@@ -138,12 +140,14 @@ def app_for(root: Path):
             encoding="utf-8",
         )
     plugins = PluginCatalog(plugins_root, config_store=config)
+    workspace = WorkspaceStore(root / "workspace.db")
+    artifacts = ArtifactStore(root / "artifacts.db", registry=storage)
     app = create_app(
         lambda: AgentRuntime(agents["chat"].for_run()),
         authenticate={"workspace-test-token": user}.get,
         checkpoint_store=SQLiteRunCheckpointStore(root / "runs.db", revision="browser-test"),
-        workspace_store=WorkspaceStore(root / "workspace.db"),
-        artifact_store=ArtifactStore(root / "artifacts.db", registry=storage),
+        workspace_store=workspace,
+        artifact_store=artifacts,
         task_store=SQLiteTaskStore(root / "tasks.db"),
         capability_memory_db=str(root / "memory.db"),
         capability_agents=agents,
@@ -155,6 +159,15 @@ def app_for(root: Path):
         model_store=models,
         workspace_operator=(user.tenant_id, user.subject),
         storage_registry=storage,
+        knowledge_service=KnowledgeService(
+            root / "knowledge.db", registry=storage, artifacts=artifacts, workspace=workspace
+        ),
+        schedule_service=ScheduleService(
+            root / "schedules.db",
+            principal_for=lambda tenant, subject: (
+                user if (tenant, subject) == (user.tenant_id, user.subject) else None
+            ),
+        ),
     )
 
     @app.get("/v1/local-session")

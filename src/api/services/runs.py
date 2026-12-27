@@ -35,6 +35,7 @@ from api.schemas.chat import ChatError, ChatRequest, ChatResult
 from api.schemas.events import RunEvent
 from api.schemas.planning import Plan
 from api.schemas.runs import ApprovalSubmission, ApprovalView
+from api.schemas.tasks import JobResult, JobStatus
 from api.services.activity import ActivityMetrics, project_event
 from api.services.artifacts import ArtifactStore
 from api.services.capabilities import ModelCatalog
@@ -151,6 +152,29 @@ class RunService:
             with tenant_scope(principal):
                 return await self.checkpoint_store.get_status(job.id, root_agent=self.tenant_agent)
         except RunCheckpointError:
+            return None
+
+    def submit_task(self, principal: TenantPrincipal, body: ChatRequest) -> Job:
+        """Queue a chat request as a tracked background job."""
+
+        async def execute(run_id: str) -> tuple[JobStatus, JobResult]:
+            result = await self.execute_chat(body, "activity", principal, run_id)
+            if isinstance(result, ChatResult):
+                return "completed", result
+            payload = ChatError.model_validate_json(bytes(result.body))
+            status: JobStatus = "failed"
+            if payload.code == "approval_required":
+                status = "paused"
+            elif payload.code == "run_stopped":
+                status = "cancelled"
+            return status, payload
+
+        return self.jobs.submit(principal, execute)
+
+    def job_status(self, principal: TenantPrincipal, run_id: str) -> JobStatus | None:
+        try:
+            return self.jobs.get(principal, run_id).status
+        except WorkspaceError:
             return None
 
     def run_options(

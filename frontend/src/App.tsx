@@ -1,12 +1,4 @@
-import {
-  ChevronDown,
-  FlipHorizontal2,
-  Lock,
-  MessageSquare,
-  PanelRight,
-  Pencil,
-  Plus,
-} from 'lucide-react';
+import { ChevronDown, Lock, MessageSquare, PanelRight, Pencil, Plus } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { localSessionToken } from './api';
 import { AgentsPage, MemoryPage } from './components/Capabilities';
@@ -19,12 +11,14 @@ import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
 import { TaskPage } from './components/TaskPage';
 import { Toasts, type ToastItem } from './components/Toast';
+import { KnowledgePage } from './components/pages/KnowledgePage';
 import { ModelsPage } from './components/pages/ModelsPage';
+import { SchedulePage } from './components/pages/SchedulePage';
 import { SettingsPage } from './components/pages/SettingsPage';
 import type { Json } from './contracts';
 import { applyTheme, makeId, usePreferences } from './preferences';
 import { currentRoute, isOverlayRoute, pageTitles, type Route } from './routes';
-import { WorkspaceStore } from './workspaceStore';
+import { WorkspaceStore, type PendingAttachment } from './workspaceStore';
 
 function categoryPayloads(
   prefs: ReturnType<typeof usePreferences>[0],
@@ -69,7 +63,6 @@ export function App() {
   const [route, setRoute] = useState<Route>(currentRoute);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopCollapsed, setDesktopCollapsed] = useState(false);
-  const [flipped, setFlipped] = useState(false);
   const [titleMenuOpen, setTitleMenuOpen] = useState(false);
   const narrow = useSyncExternalStore(subscribeSidebar, narrowSidebar);
   const collapsed = narrow ? !sidebarOpen : desktopCollapsed;
@@ -245,6 +238,25 @@ export function App() {
     location.hash = `/${target}`;
   }, []);
 
+  const addKnowledgeFile = useCallback(
+    (file: PendingAttachment) => {
+      store.queueAttachments([file]);
+      navigate('sessions');
+    },
+    [store, navigate],
+  );
+
+  const openScheduledRun = useCallback(
+    (runId: string) => {
+      void store
+        .action(() => store.openTaskById(runId))
+        .then((opened) => {
+          if (opened) navigate('tasks');
+        });
+    },
+    [store, navigate],
+  );
+
   const closeOverlay = useCallback(() => {
     const back = baseRoute.current;
     setRoute(back);
@@ -359,11 +371,7 @@ export function App() {
   };
 
   return (
-    <div
-      className="shell"
-      data-sidebar={drawerOpen ? 'open' : collapsed ? 'rail' : 'wide'}
-      data-flip={flipped ? 'right' : 'left'}
-    >
+    <div className="shell" data-sidebar={drawerOpen ? 'open' : collapsed ? 'rail' : 'wide'}>
       <Sidebar
         state={state}
         store={store}
@@ -482,18 +490,6 @@ export function App() {
                 </button>
               </>
             )}
-            {state.ready && (
-              <button
-                type="button"
-                className="icon-btn"
-                title={flipped ? '侧栏回到左侧' : '翻转侧栏'}
-                aria-label="翻转侧栏"
-                aria-pressed={flipped}
-                onClick={() => setFlipped((value) => !value)}
-              >
-                <FlipHorizontal2 />
-              </button>
-            )}
             {state.ready ? (
               <button
                 type="button"
@@ -554,8 +550,22 @@ export function App() {
                 />
               )}
             </>
+          ) : route === 'schedules' ? (
+            <SchedulePage
+              store={store}
+              onNotify={notify}
+              onConfirm={setConfirmRequest}
+              onOpenRun={openScheduledRun}
+            />
           ) : route === 'tasks' ? (
             <TaskPage state={state} store={store} awaiting={awaiting} />
+          ) : route === 'knowledge' ? (
+            <KnowledgePage
+              store={store}
+              onNotify={notify}
+              onConfirm={setConfirmRequest}
+              onAddToChat={addKnowledgeFile}
+            />
           ) : route === 'artifacts' ? (
             <Inspector state={state} store={store} artifactPage />
           ) : route === 'memory' ? (

@@ -8,12 +8,8 @@ from agentic.checkpoints import RunCheckpointError
 from agentic.memory.session import await_session_mutation
 from agentic.tenancy import TenantPrincipal, tenant_scope
 from api.dependencies import PrincipalDependency
-from api.schemas.chat import (
-    ChatError,
-    ChatRequest,
-    ChatResult,
-)
-from api.schemas.tasks import JobResult, JobStatus, TaskView
+from api.schemas.chat import ChatRequest
+from api.schemas.tasks import TaskView
 from api.services.runs import RunService
 from api.services.workspace import WorkspaceError
 
@@ -27,19 +23,7 @@ def router_for(service: RunService, identity: PrincipalDependency) -> APIRouter:
     async def submit_task(
         body: ChatRequest, principal: Annotated[TenantPrincipal, Depends(identity)]
     ) -> TaskView:
-        async def execute(run_id: str) -> tuple[JobStatus, JobResult]:
-            result = await service.execute_chat(body, "activity", principal, run_id)
-            if isinstance(result, ChatResult):
-                return "completed", result
-            payload = ChatError.model_validate_json(bytes(result.body))
-            status: JobStatus = "failed"
-            if payload.code == "approval_required":
-                status = "paused"
-            elif payload.code == "run_stopped":
-                status = "cancelled"
-            return status, payload
-
-        return jobs.submit(principal, execute).view()
+        return service.submit_task(principal, body).view()
 
     @router.get("/v1/tasks", response_model_exclude_unset=True)
     async def list_tasks(

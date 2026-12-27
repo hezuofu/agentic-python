@@ -2,9 +2,9 @@ import {
   Archive,
   Bot,
   Brain,
-  Clock,
-  Cpu,
+  CalendarClock,
   FolderOpen,
+  LibraryBig,
   Lock,
   MessageSquare,
   PanelLeft,
@@ -31,13 +31,12 @@ export interface NavItem {
 }
 
 export const navigation: NavItem[] = [
-  { id: 'sessions', label: '对话', icon: MessageSquare },
-  { id: 'tasks', label: '后台任务', icon: Clock },
+  { id: 'schedules', label: '定时任务', icon: CalendarClock },
+  { id: 'knowledge', label: '知识库', icon: LibraryBig },
   { id: 'artifacts', label: '产物', icon: Archive },
   { id: 'memory', label: '记忆', icon: Brain },
   { id: 'skills', label: '扩展', icon: Puzzle },
   { id: 'agents', label: '多智能体', icon: Bot },
-  { id: 'models', label: '模型', icon: Cpu },
 ];
 
 const extensionRoutes: readonly Route[] = ['skills', 'connectors', 'plugins'];
@@ -83,7 +82,6 @@ export function Sidebar({
   const searchInput = useRef<HTMLInputElement>(null);
   const focusSearch = useRef(false);
   const toggleLabel = collapsed ? '打开侧边栏' : '收起侧栏';
-  const awaiting = state.tasks.filter(({ status }) => status === 'paused').length;
   const needle = query.trim();
   const sessions = state.sessions;
   const pinnedSessions = sessions.filter(({ id }) => pinned.includes(id));
@@ -221,7 +219,7 @@ export function Sidebar({
             ref={searchInput}
             type="search"
             aria-label="搜索对话"
-            placeholder="Search sessions..."
+            placeholder="搜索对话..."
             value={query}
             maxLength={200}
             onChange={(event) => setQuery(event.target.value)}
@@ -237,11 +235,7 @@ export function Sidebar({
             className="side-link"
             data-disabled={!connected || undefined}
             title={collapsed ? label : undefined}
-            aria-label={
-              collapsed && id === 'tasks' && awaiting > 0
-                ? `${label}，${awaiting} 个任务等待审批`
-                : label
-            }
+            aria-label={label}
             aria-current={
               route === id || (id === 'skills' && extensionRoutes.includes(route))
                 ? 'page'
@@ -258,11 +252,6 @@ export function Sidebar({
           >
             <Icon aria-hidden="true" />
             <span>{label}</span>
-            {id === 'tasks' && awaiting > 0 && (
-              <span className="side-badge" aria-label={`${awaiting} 个任务等待审批`}>
-                {awaiting}
-              </span>
-            )}
           </a>
         ))}
       </nav>
@@ -284,14 +273,14 @@ export function Sidebar({
             {pinnedSessions.length > 0 && (
               <div className="side-group">
                 <header className="side-group-heading">
-                  <span>PINNED</span>
+                  <span>置顶</span>
                   <span className="count">{pinnedSessions.length}</span>
                 </header>
                 <ul className="session-list">{pinnedSessions.map(renderRow)}</ul>
               </div>
             )}
             <header className="side-heading">
-              <span>SESSIONS</span>
+              <span>对话</span>
               <span className="count">{sessions.length}</span>
             </header>
             <div className="side-groups">

@@ -24,6 +24,7 @@ import type {
 } from './contracts';
 
 type Draft = { input: string; sessionId: string; steps: string[] };
+export type PendingAttachment = { id: string; name: string; size: number; content: string };
 type ChatDefaults = { models: (string | undefined)[]; approvalMode: ApprovalMode; workdir: string };
 export type TraceStep = {
   kind: 'tool' | 'agent';
@@ -71,6 +72,7 @@ type State = {
   orchestrationStatus: Record<string, string>;
   orchestrationEvents: OrchestrationEvent[];
   orchestrationRunning: boolean;
+  pendingFiles: PendingAttachment[];
 };
 
 const initial: State = {
@@ -94,6 +96,7 @@ const initial: State = {
   orchestrationStatus: {},
   orchestrationEvents: [],
   orchestrationRunning: false,
+  pendingFiles: [],
 };
 
 const active = (task: Task) => ['queued', 'running', 'paused'].includes(task.status);
@@ -118,6 +121,15 @@ export class WorkspaceStore {
 
   composerDraft(key: string) {
     return this.composerDrafts.get(key) ?? '';
+  }
+
+  queueAttachments(files: PendingAttachment[]) {
+    if (!files.length) return;
+    this.set({ pendingFiles: [...this.state.pendingFiles, ...files] });
+  }
+
+  clearPendingFiles() {
+    if (this.state.pendingFiles.length) this.set({ pendingFiles: [] });
   }
 
   saveComposerDraft(key: string, text: string) {
@@ -559,6 +571,10 @@ export class WorkspaceStore {
     this.resetSelection();
     await this.updateTask(task);
     this.watchTask(task);
+  }
+
+  async openTaskById(runId: string) {
+    await this.openTask(await this.api.taskOnce(runId));
   }
 
   private async updateTask(task: Task) {

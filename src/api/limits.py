@@ -15,6 +15,7 @@ RUN_PATH = "/v1/runs/{run_id}"
 _RUN_READ = re.compile(r"/v1/runs/[^/]+(?:/approval)?/?")
 _RUN_WRITE = re.compile(r"/v1/runs/[^/]+/approval(?:/stream)?/?")
 _RUN_CONTROL = re.compile(r"/v1/runs/[^/]+/(?:steer|stop)/?")
+_KNOWLEDGE_CONTENT = re.compile(r"/v1/knowledge/documents/[^/]+/content")
 
 
 class _BodyTooLarge(Exception):
@@ -27,9 +28,10 @@ class ChatLimits:
     max_in_flight: int = 64
     body_timeout: float = 15.0
     run_timeout: float = 120.0
+    max_knowledge_body_bytes: int = 2_700_000
 
     def __post_init__(self) -> None:
-        for value in (self.max_body_bytes, self.max_in_flight):
+        for value in (self.max_body_bytes, self.max_in_flight, self.max_knowledge_body_bytes):
             if type(value) is not int or value < 1:
                 raise ValueError("HTTP capacity limits must be positive integers")
         for value in (self.body_timeout, self.run_timeout):
@@ -40,7 +42,7 @@ class ChatLimits:
     def from_env(cls) -> ChatLimits:
         defaults = cls()
         values = {}
-        for field in ("max_body_bytes", "max_in_flight", "body_timeout", "run_timeout"):
+        for field in cls.__dataclass_fields__:
             name = f"AGENTIC_HTTP_{field.upper()}"
             raw = os.getenv(name, "").strip()
             if not raw:
@@ -62,6 +64,8 @@ class ChatAdmissionMiddleware:
         approvals: bool = False,
         workspace: bool = False,
         controls: bool = False,
+        knowledge: bool = False,
+        schedules: bool = False,
     ) -> None:
         self.app = app
         self.limits = limits
@@ -69,6 +73,20 @@ class ChatAdmissionMiddleware:
         self.approvals = approvals
         self.workspace = workspace
         self.controls = controls
+        self.knowledge = knowledge
+        self.schedules = schedules
+
+    def _body_limit(self, method: str, path: str) -> int:
+        path = path.rstrip("/")
+        if self.knowledge and (
+            (
+                method == "POST"
+                and path in {"/v1/knowledge/documents", "/v1/knowledge/documents/upload"}
+            )
+            or (method == "PUT" and _KNOWLEDGE_CONTENT.fullmatch(path))
+        ):
+            return self.limits.max_knowledge_body_bytes
+        return self.limits.max_body_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -87,7 +105,13 @@ class ChatAdmissionMiddleware:
         control = self.controls and method == "POST" and _RUN_CONTROL.fullmatch(path)
         task = self.controls and (path == "/v1/tasks" or path.startswith("/v1/tasks/"))
         artifact = self.controls and method == "GET" and "/artifacts" in path
-        if not any((chat, approval, workspace, control, task, artifact)):
+        knowledge = self.knowledge and (
+            path == "/v1/knowledge" or path.startswith("/v1/knowledge/")
+        )
+        schedules = self.schedules and (
+            path == "/v1/schedules" or path.startswith("/v1/schedules/")
+        )
+        if not any((chat, approval, workspace, control, task, artifact, knowledge, schedules)):
             await self.app(scope, receive, send)
             return
         if self.in_flight >= self.limits.max_in_flight + (4 if control else 0):
@@ -100,12 +124,18 @@ class ChatAdmissionMiddleware:
                 await self.app(scope, receive, send)
             else:
                 await self._handle(
-                    scope, receive, send, streaming=path.rstrip("/").endswith("/stream")
+                    scope,
+                    receive,
+                    send,
+                    max_body_bytes=self._body_limit(method, path),
+                    streaming=path.rstrip("/").endswith("/stream"),
                 )
         finally:
             self.in_flight -= 1
 
-    async def _handle(self, scope: Scope, receive: Receive, send: Send, *, streaming: bool) -> None:
+    async def _handle(
+        self, scope: Scope, receive: Receive, send: Send, *, max_body_bytes: int, streaming: bool
+    ) -> None:
         body = bytearray()
         try:
             with fail_after(self.limits.body_timeout):
@@ -114,7 +144,7 @@ class ChatAdmissionMiddleware:
                     if message["type"] == "http.disconnect":
                         return
                     chunk = message.get("body", b"")
-                    if len(body) + len(chunk) > self.limits.max_body_bytes:
+                    if len(body) + len(chunk) > max_body_bytes:
                         raise _BodyTooLarge
                     body.extend(chunk)
                     if not message.get("more_body", False):

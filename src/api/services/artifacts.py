@@ -272,17 +272,21 @@ class ArtifactStore:
         return await self.content(principal, artifact_id)
 
     async def content(self, principal: TenantPrincipal, file_id: str) -> Response:
-        row = self._row(principal, file_id)
-        uri = await self._uri_of(row)
-        data = await self.registry.get(uri)
+        file, data = await self.read_file(principal, file_id)
         return Response(
             data,
-            media_type=row["media_type"],
+            media_type=file.media_type,
             headers={
                 **_HEADERS,
-                "Content-Disposition": f'inline; filename="{PurePosixPath(row["name"]).name}"',
+                "Content-Disposition": f'inline; filename="{PurePosixPath(file.name).name}"',
             },
         )
+
+    async def read_file(self, principal: TenantPrincipal, file_id: str) -> tuple[FileView, bytes]:
+        """Read authorized artifact metadata and bytes without an HTTP response."""
+        row = self._row(principal, file_id)
+        uri = await self._uri_of(row)
+        return self._view(row, uri), await self.registry.get(uri)
 
     async def file_url(
         self, principal: TenantPrincipal, file_id: str, *, expires_in: int = 900

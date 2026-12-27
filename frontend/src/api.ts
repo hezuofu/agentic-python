@@ -10,12 +10,20 @@ import type {
   Decision,
   History,
   Json,
+  KnowledgeDocument,
+  KnowledgeDocumentDetail,
+  KnowledgeFolder,
+  KnowledgeTaskGroup,
   Memory,
   ModelInfo,
   Orchestration,
   OrchestrationEvent,
   PluginInfo,
   Project,
+  Schedule,
+  ScheduleDetail,
+  SchedulePayload,
+  ScheduleRun,
   Skill,
   SkillDetail,
   RunEvent,
@@ -174,6 +182,9 @@ export class WorkspaceApi {
   task(id: string, revision: number, signal: AbortSignal) {
     return this.json<Task>(`/tasks/${id}?after=${revision}`, { signal });
   }
+  taskOnce(id: string) {
+    return this.json<Task>(`/tasks/${id}`);
+  }
   submitTask(body: ChatRequest) {
     return this.post<Task>('/tasks', body);
   }
@@ -215,6 +226,109 @@ export class WorkspaceApi {
     return this.fileContent(artifact.id);
   }
 
+  knowledgeFolders() {
+    return this.json<KnowledgeFolder[]>('/knowledge/folders');
+  }
+  createKnowledgeFolder(body: { name: string; parent_id?: string | null }) {
+    return this.post<KnowledgeFolder>('/knowledge/folders', body);
+  }
+  updateKnowledgeFolder(id: string, body: { name?: string; parent_id?: string | null }) {
+    return this.json<KnowledgeFolder>(`/knowledge/folders/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+  deleteKnowledgeFolder(id: string) {
+    return this.request(`/knowledge/folders/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+  knowledgeDocuments(
+    params: {
+      folder_id?: string;
+      q?: string;
+      filter?: 'all' | 'recent' | 'favorite';
+      media_type?: string;
+    } = {},
+  ) {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value) query.set(key, value);
+    }
+    const suffix = query.toString();
+    return this.json<KnowledgeDocument[]>(`/knowledge/documents${suffix ? `?${suffix}` : ''}`);
+  }
+  knowledgeDocument(id: string) {
+    return this.json<KnowledgeDocumentDetail>(`/knowledge/documents/${encodeURIComponent(id)}`);
+  }
+  knowledgeContent(id: string) {
+    return this.request(`/knowledge/documents/${encodeURIComponent(id)}/content`);
+  }
+  createKnowledgeDocument(body: { name: string; content?: string; folder_id?: string | null }) {
+    return this.post<KnowledgeDocumentDetail>('/knowledge/documents', body);
+  }
+  uploadKnowledgeDocument(body: {
+    name: string;
+    content_base64: string;
+    folder_id?: string | null;
+  }) {
+    return this.post<KnowledgeDocumentDetail>('/knowledge/documents/upload', body);
+  }
+  addKnowledgeLink(body: { url: string; name?: string; folder_id?: string | null }) {
+    return this.post<KnowledgeDocumentDetail>('/knowledge/documents/link', body);
+  }
+  writeKnowledgeDocument(id: string, content: string) {
+    return this.json<KnowledgeDocumentDetail>(
+      `/knowledge/documents/${encodeURIComponent(id)}/content`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ content }),
+      },
+    );
+  }
+  updateKnowledgeDocument(
+    id: string,
+    body: { name?: string; folder_id?: string | null; favorite?: boolean },
+  ) {
+    return this.json<KnowledgeDocument>(`/knowledge/documents/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+  deleteKnowledgeDocument(id: string) {
+    return this.request(`/knowledge/documents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+  knowledgeTasks() {
+    return this.json<KnowledgeTaskGroup[]>('/knowledge/tasks');
+  }
+  saveKnowledgeArtifact(fileId: string, folderId?: string | null) {
+    return this.post<KnowledgeDocument>(
+      `/knowledge/tasks/${encodeURIComponent(fileId)}/save`,
+      folderId ? { folder_id: folderId } : {},
+    );
+  }
+  schedules() {
+    return this.json<Schedule[]>('/schedules');
+  }
+  schedule(id: string) {
+    return this.json<ScheduleDetail>(`/schedules/${encodeURIComponent(id)}`);
+  }
+  createSchedule(body: SchedulePayload) {
+    return this.post<Schedule>('/schedules', body);
+  }
+  updateSchedule(id: string, body: Partial<SchedulePayload>) {
+    return this.json<Schedule>(`/schedules/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+  deleteSchedule(id: string) {
+    return this.request(`/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+  runSchedule(id: string) {
+    return this.post<ScheduleRun>(`/schedules/${encodeURIComponent(id)}/run`, {});
+  }
+  scheduleRuns(id: string) {
+    return this.json<ScheduleRun[]>(`/schedules/${encodeURIComponent(id)}/runs`);
+  }
   memories() {
     return this.json<Memory[]>('/memory');
   }

@@ -358,6 +358,29 @@ function Composer({
   const form = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
+    if (!state.pendingFiles.length) return;
+    const incoming = state.pendingFiles;
+    store.clearPendingFiles();
+    const next = [...attachments];
+    const notes = new Set<string>();
+    for (const file of incoming) {
+      if (next.length >= 5) {
+        notes.add('最多添加 5 个附件');
+        break;
+      }
+      if (next.some((item) => item.id === file.id)) continue;
+      const used = next.reduce((sum, item) => sum + item.content.length, 0);
+      if (used + file.content.length > 12000) {
+        notes.add('附件内容总计超出 12000 字符');
+        continue;
+      }
+      next.push({ ...file });
+    }
+    setAttachments(next);
+    if (notes.size) setFileNote([...notes].join('；'));
+  }, [attachments, state.pendingFiles, store]);
+
+  useEffect(() => {
     if (!menu) return;
     const trigger = form.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]');
     const dismiss = (event: PointerEvent) => {

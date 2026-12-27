@@ -22,7 +22,9 @@ from api.routers.capabilities import capabilities_router
 from api.routers.config import config_router
 from api.routers.extensions import extensions_router
 from api.routers.files import files_router
+from api.routers.knowledge import knowledge_router
 from api.routers.models import models_router
+from api.routers.schedules import schedules_router
 from api.routers.workspace import workspace_router
 from api.services.artifacts import ArtifactStore
 from api.services.capabilities import (
@@ -34,9 +36,11 @@ from api.services.capabilities import (
 )
 from api.services.config import ConfigStore
 from api.services.connectors import MCPServerService
+from api.services.knowledge import KnowledgeService
 from api.services.models import ModelStore
 from api.services.plugins import PluginCatalog
 from api.services.runs import RunService
+from api.services.schedules import ScheduleService
 from api.services.storage import StorageRegistry
 from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceStore
@@ -68,6 +72,8 @@ def create_app(
     model_store: ModelStore | None = None,
     workspace_operator: tuple[str, str] | None = None,
     storage_registry: StorageRegistry | None = None,
+    knowledge_service: KnowledgeService | None = None,
+    schedule_service: ScheduleService | None = None,
 ) -> FastAPI:
     """Wire the HTTP service. The runtime factory must create a fresh runtime per run."""
     if authenticate is None and tenant_runtime_factory is not None:
@@ -104,6 +110,10 @@ def create_app(
         raise ValueError("Config routes require authentication")
     if model_store is not None and authenticate is None:
         raise ValueError("Model routes require authentication")
+    if schedule_service is not None and authenticate is None:
+        raise ValueError("Scheduled tasks require authentication")
+    if knowledge_service is not None and authenticate is None:
+        raise ValueError("Knowledge base requires authentication")
     if workspace_operator is None and any(
         store is not None for store in (config_store, model_store, plugin_catalog, mcp_servers)
     ):
@@ -137,13 +147,19 @@ def create_app(
         task_store=task_store,
         model_catalog=catalog,
     )
+    if schedule_service is not None:
+        schedule_service.bind(service)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await service.jobs.restore(service.task_checkpoint_status)
+        if schedule_service is not None and schedule_service.autostart:
+            await schedule_service.start()
         try:
             yield
         finally:
+            if schedule_service is not None:
+                await schedule_service.close()
             await service.jobs.close()
 
     app = FastAPI(title="Agentic Chat", lifespan=lifespan)
@@ -153,6 +169,8 @@ def create_app(
         approvals=checkpoint_store is not None,
         workspace=workspace_store is not None,
         controls=authenticate is not None,
+        knowledge=knowledge_service is not None,
+        schedules=schedule_service is not None,
     )
     install_error_handlers(app)
     identity = principal_dependency(authenticate, tenant_agent, limits)
@@ -160,6 +178,8 @@ def create_app(
     if authenticate is not None:
         app.include_router(controls.router_for(service, identity))
         app.include_router(tasks.router_for(service, identity))
+    if schedule_service is not None and authenticate is not None:
+        app.include_router(schedules_router(schedule_service, identity))
     if checkpoint_store is not None:
         app.include_router(approvals.router_for(service, identity))
     if workspace_store is not None:
@@ -169,6 +189,8 @@ def create_app(
             artifact_store.use_registry(storage_registry)
         app.include_router(artifact_router(artifact_store, identity))
         app.include_router(files_router(artifact_store, identity))
+    if knowledge_service is not None:
+        app.include_router(knowledge_router(knowledge_service, identity))
     operator = None
     if workspace_operator is not None:
         operator = operator_dependency(identity, workspace_operator)

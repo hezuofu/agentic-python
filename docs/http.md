@@ -71,12 +71,14 @@ own budgets and do not read these environment variables.
 
 ### HTTP Capacity and Deadlines
 
-Both chat routes share the following limits per application instance. The
-health endpoint stays available while all chat slots are occupied.
+Chat and the enabled knowledge and schedule routes share HTTP admission slots
+per application instance. The health endpoint stays available while slots are
+occupied. Knowledge and schedule routes require an authenticator.
 
 | Environment variable | Default | Behavior |
 | --- | ---: | --- |
 | `AGENTIC_HTTP_MAX_BODY_BYTES` | 131072 | Reject a larger request body with `413 body_too_large`. |
+| `AGENTIC_HTTP_MAX_KNOWLEDGE_BODY_BYTES` | 2700000 | Override the body limit for knowledge uploads and text creation or replacement; accommodates a 2,000,000-byte file encoded as base64 JSON. |
 | `AGENTIC_HTTP_MAX_IN_FLIGHT` | 64 | Reject excess concurrent requests with `503 overloaded` and `Retry-After: 1`. |
 | `AGENTIC_HTTP_BODY_TIMEOUT` | 15 | Return `408 body_timeout` if upload exceeds this many seconds. |
 | `AGENTIC_HTTP_RUN_TIMEOUT` | 120 | Apply this many seconds independently to async authentication and each run. |
@@ -164,6 +166,7 @@ storage services. JSON request and response contracts appear in `/openapi.json`.
 | Plan and execute | Submit `mode: "plan_only"` to receive `output.steps`. Edit the steps and submit them as `plan.steps` in execute mode. Planning skips tool discovery and does not commit session history. |
 | Steering and stop | `POST /v1/runs/{id}/steer` with `input`, or `POST /v1/runs/{id}/stop`. Steering and stop take effect at safe execution boundaries. |
 | Background tasks | `POST /v1/tasks` accepts a chat request. `GET /v1/tasks/{id}?after={revision}` waits for a change. Use `GET /v1/tasks` to list tasks and `POST /v1/tasks/{id}/cancel` to cancel a queued, running, or paused task. Resolve paused tasks through the run approval endpoints. |
+| Scheduled tasks | `GET/POST /v1/schedules`, `PATCH/DELETE /v1/schedules/{id}`, `POST /v1/schedules/{id}/run` and `GET /v1/schedules/{id}/runs`. Each schedule stores a prompt, an optional model and a trigger (`once`, `interval`, `daily`, `weekly` or `monthly`). See [schedule time zones and polling](app-capabilities.md#scheduled-tasks). |
 | Artifacts | A completed response includes artifact metadata when an `ArtifactStore` is configured. List via `GET /v1/runs/{run_id}/artifacts` and preview via `GET /v1/runs/{run_id}/artifacts/{artifact_id}`. |
 
 Conversation search matches titles and plain-text user or assistant messages in
@@ -217,9 +220,12 @@ Use the conversation menu beside the title to rename the current conversation.
 The new title is saved on the server and appears in history and search.
 
 The web client is a three-column workspace: a sidebar with search, projects,
-chat history, background tasks and capability screens (`#/memory`, `#/skills`,
-`#/connectors`, `#/agents`, `#/artifacts`); a conversation column; and a
-collapsible run-details panel with usage, artifacts and checkpoints.
+chat history, scheduled tasks and capability screens (`#/schedules`,
+`#/knowledge`, `#/artifacts`, `#/memory`, `#/skills`, `#/agents`); a
+conversation column; and a collapsible run-details panel with usage, artifacts
+and checkpoints. Model management is opened from Settings (`模型`), with `#/models`
+kept as a direct route. The background task board (`#/tasks`) stays reachable
+from the status bar, background submissions and schedule run history.
 
 In the conversation column the client supports editable plans (`Plan`), queued
 background runs, streaming output, steering and stopping, approval decisions,

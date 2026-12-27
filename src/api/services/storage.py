@@ -99,7 +99,9 @@ def make_key(
     token: str | None = None,
 ) -> str:
     """Build a backend-independent object key shared by local, server and cloud."""
-    if category not in {"artifacts", "uploads", "exports", "temp"} or not valid_name(name):
+    if category not in {"artifacts", "uploads", "exports", "temp", "knowledge"} or not valid_name(
+        name
+    ):
         raise WorkspaceError("invalid_artifact", 422)
     stamp = now or datetime.now(timezone.utc)
     return (

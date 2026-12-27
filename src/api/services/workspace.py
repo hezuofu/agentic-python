@@ -159,6 +159,10 @@ class WorkspaceStore:
                 ]
             return self._create_session(db, project_id, title, "[]")
 
+    def session(self, principal: TenantPrincipal, key: str) -> SessionView:
+        with self._db() as db:
+            return SessionView.model_validate(dict(self._session(db, principal, key)))
+
     def rename_session(self, principal: TenantPrincipal, key: str, title: str) -> SessionView:
         with self._db() as db:
             result = db.execute(

@@ -51,7 +51,7 @@ test('opens the command palette with Ctrl+K and executes filtered commands', asy
   await expect(palette).toHaveCount(0);
 });
 
-test('pins a session into the PINNED group and persists it across reloads', async ({ page }) => {
+test('pins a session into the 置顶 group and persists it across reloads', async ({ page }) => {
   await page.goto('/');
   await unlock(page);
   await page.getByLabel('消息', { exact: true }).fill('pin this conversation');
@@ -62,16 +62,16 @@ test('pins a session into the PINNED group and persists it across reloads', asyn
 
   const history = page.getByRole('region', { name: '历史对话' });
   await page.getByRole('button', { name: '置顶 pin this conversation' }).click();
-  await expect(history.getByText('PINNED')).toBeVisible();
+  await expect(history.getByText('置顶', { exact: true })).toBeVisible();
   await expect(
     history.getByRole('button', { name: '取消置顶 pin this conversation' }),
   ).toBeVisible();
 
   await page.reload();
   await unlock(page);
-  await expect(history.getByText('PINNED')).toBeVisible();
+  await expect(history.getByText('置顶', { exact: true })).toBeVisible();
   await history.getByRole('button', { name: '取消置顶 pin this conversation' }).click();
-  await expect(history.getByText('PINNED')).toHaveCount(0);
+  await expect(history.getByText('置顶', { exact: true })).toHaveCount(0);
 });
 test('renames a conversation, retries a failed save, and persists the title', async ({ page }) => {
   await page.goto('/');

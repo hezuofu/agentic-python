@@ -183,7 +183,7 @@ test('edits and executes a plan, previews its output, and continues from a check
   await expect(page).toHaveURL(/#\/artifacts$/);
   await page.getByRole('button', { name: 'output.txt' }).click();
   await expect(page.getByRole('region', { name: '产物预览' })).toContainText('Edited step');
-  await page.getByRole('link', { name: '对话', exact: true }).click();
+  await page.getByRole('link', { name: 'Agentic 首页' }).click();
   await expect(page).toHaveURL(/#\/sessions$/);
 
   await inspector.getByRole('button', { name: '版本', exact: true }).click();
@@ -241,7 +241,7 @@ test('opens and cancels a paused background task', async ({ page }) => {
   await page.getByRole('button', { name: '未完成', exact: true }).click();
   await expect(page.locator('.task-card[data-status="cancelled"]')).toContainText('已取消');
   await expect(page.getByRole('heading', { name: '工具审批' })).toHaveCount(0);
-  await page.getByRole('link', { name: '对话', exact: true }).click();
+  await page.getByRole('link', { name: 'Agentic 首页' }).click();
   await expect(page.getByRole('heading', { name: 'review this', exact: true })).toBeVisible();
 });
 
@@ -477,7 +477,9 @@ test('keeps wide Markdown inside the conversation on desktop and mobile', async 
       await page.setViewportSize({ width, height: 760 });
     }
     for (const panel of [code, table]) {
-      expect(await panel.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+      await expect
+        .poll(() => panel.evaluate((node) => node.scrollWidth > node.clientWidth))
+        .toBe(true);
     }
     await expect
       .poll(() =>

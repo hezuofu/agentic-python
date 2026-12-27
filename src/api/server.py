@@ -15,8 +15,10 @@ from api.auth import BearerTokens
 from api.main import create_app
 from api.services.artifacts import ArtifactStore
 from api.services.config import ConfigStore
+from api.services.knowledge import KnowledgeService
 from api.services.models import ModelStore
 from api.services.plugins import PluginCatalog
+from api.services.schedules import ScheduleService
 from api.services.storage import default_registry
 from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceStore
@@ -78,12 +80,27 @@ def create_server() -> FastAPI:
             chosen if isinstance(chosen, str) and chosen in registry.backends else registry.default
         )
 
+    workspace_store = WorkspaceStore(root / "workspace.db")
+    artifact_store = ArtifactStore(
+        root / "artifacts.db", registry=registry, default_backend=configured_backend
+    )
+    knowledge_service = KnowledgeService(
+        root / "knowledge.db",
+        registry=registry,
+        artifacts=artifact_store,
+        workspace=workspace_store,
+        default_backend=configured_backend,
+    )
+    schedule_service = ScheduleService(
+        root / "schedules.db",
+        principal_for=lambda tenant, subject: (
+            principal if (tenant, subject) == (principal.tenant_id, principal.subject) else None
+        ),
+    )
     app = create_app(
         authenticate=BearerTokens({token: principal}),
-        workspace_store=WorkspaceStore(root / "workspace.db"),
-        artifact_store=ArtifactStore(
-            root / "artifacts.db", registry=registry, default_backend=configured_backend
-        ),
+        workspace_store=workspace_store,
+        artifact_store=artifact_store,
         task_store=SQLiteTaskStore(root / "tasks.db"),
         checkpoint_store=SQLiteRunCheckpointStore(root / "runs.db", revision="workspace-v1"),
         skill_catalog=catalog,
@@ -94,6 +111,8 @@ def create_server() -> FastAPI:
         model_store=model_store,
         workspace_operator=(principal.tenant_id, principal.subject),
         storage_registry=registry,
+        knowledge_service=knowledge_service,
+        schedule_service=schedule_service,
     )
     frontend = _WEB_DIST
     index = frontend / "index.html"
