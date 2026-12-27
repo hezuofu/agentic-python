@@ -1,17 +1,29 @@
 """Serve the built frontend with live FastAPI routes and a deterministic model."""
 
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import uvicorn
 from fastapi.staticfiles import StaticFiles
 
-from agentic import Agent, AgentRuntime, ModelResponse, ModelTextDelta, ToolCall, function_tool
+from agentic import (
+    Agent,
+    AgentRuntime,
+    Message,
+    ModelResponse,
+    ModelTextDelta,
+    ToolCall,
+    function_tool,
+)
 from agentic.checkpoints import SQLiteRunCheckpointStore
 from agentic.mcp import MCPRegistry, MCPTool
 from agentic.tenancy import TenantPrincipal
 from api.main import create_app
 from api.services.artifacts import ArtifactStore
+from api.services.config import ConfigStore
+from api.services.models import ModelStore
+from api.services.storage import default_registry
 from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceStore
 
@@ -21,9 +33,25 @@ def record(value: str) -> str:
     return value
 
 
+@function_tool
+def write_file(path: str, content: str) -> dict:
+    return {"path": path, "content": content}
+
+
 class TestModel:
     async def generate(self, messages, tools, *, system):
+        if any(
+            isinstance(item, Message) and item.role == "tool" and item.name == "write_file"
+            for item in messages
+        ):
+            return ModelResponse(text="Done", usage={"input_tokens": 4, "output_tokens": 3})
         last = messages[-1].content
+        if "approved_plan" in last:
+            return ModelResponse(
+                tool_calls=[
+                    ToolCall("write_file", {"path": "output.txt", "content": "Edited step"}, "1")
+                ]
+            )
         if last == "plan this":
             assert not tools
             return ModelResponse(text='{"steps":["Draft a reply"]}')
@@ -42,7 +70,7 @@ def app_for(root: Path):
     user = TenantPrincipal(
         "local",
         "operator",
-        {"chat": ("record", "lookup"), "researcher": (), "writer": ()},
+        {"chat": ("record", "lookup", "write_file"), "researcher": (), "writer": ()},
         True,
     )
     registry = MCPRegistry().register(
@@ -51,22 +79,39 @@ def app_for(root: Path):
         )
     )
     agents = {
-        "chat": Agent("chat", model=TestModel(), tools=[record]),
+        "chat": Agent("chat", model=TestModel(), tools=[record, write_file]),
         "researcher": Agent("researcher", model=TestModel(), instructions="Finds facts."),
         "writer": Agent("writer", model=TestModel(), instructions="Writes summaries."),
     }
+    models = ModelStore(root / "models.db")
+    models.seed_from_env()
+    if not models.list():
+        for index, name in enumerate(["agnes-3.0-flash", "fast-mini"]):
+            models.upsert(
+                {
+                    "name": name,
+                    "base_url": "https://local.example/v1",
+                    "api_key": "local-test-key",
+                    "is_default": index == 0,
+                }
+            )
+    storage = default_registry(root / "artifacts.db", local_root=root / "local_files")
     app = create_app(
         lambda: AgentRuntime(agents["chat"].for_run()),
         authenticate={"workspace-test-token": user}.get,
         checkpoint_store=SQLiteRunCheckpointStore(root / "runs.db", revision="browser-test"),
         workspace_store=WorkspaceStore(root / "workspace.db"),
-        artifact_store=ArtifactStore(root / "artifacts.db"),
+        artifact_store=ArtifactStore(root / "artifacts.db", registry=storage),
         task_store=SQLiteTaskStore(root / "tasks.db"),
         capability_memory_db=str(root / "memory.db"),
         capability_agents=agents,
         capability_mcp=registry,
         direct_connector_tools=("lookup",),
         available_models=["agnes-3.0-flash", "fast-mini"],
+        config_store=ConfigStore(root / "config.db"),
+        model_store=models,
+        workspace_operator=(user.tenant_id, user.subject),
+        storage_registry=storage,
     )
 
     @app.get("/v1/local-session")
@@ -79,4 +124,9 @@ def app_for(root: Path):
 
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
-        uvicorn.run(app_for(Path(directory)), host="127.0.0.1", port=8194, log_level="warning")
+        uvicorn.run(
+            app_for(Path(directory)),
+            host="127.0.0.1",
+            port=int(os.environ.get("AGENTIC_TEST_PORT", "8194")),
+            log_level="warning",
+        )

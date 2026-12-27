@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 export interface ConfirmRequest {
   title: string;
@@ -7,7 +7,8 @@ export interface ConfirmRequest {
   cancelLabel?: string;
   destructive?: boolean;
   secondaryLabel?: string;
-  onConfirm: () => void | Promise<void>;
+  input?: { label: string; value: string; maxLength: number };
+  onConfirm: (value: string) => void | Promise<void>;
   onSecondary?: () => void;
 }
 
@@ -19,6 +20,7 @@ export function ConfirmDialog({
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const headingId = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -27,6 +29,7 @@ export function ConfirmDialog({
     if (request && node && !node.open) {
       setError('');
       node.showModal();
+      node.querySelector('input')?.select();
     } else if (!request && node?.open) {
       node.close();
     }
@@ -38,15 +41,48 @@ export function ConfirmDialog({
     <dialog
       className="confirm-dialog"
       ref={dialog}
+      aria-labelledby={headingId}
       onClose={onClose}
       onCancel={(event) => {
         event.preventDefault();
         if (!busy) onClose();
       }}
     >
-      <div className="confirm-card">
-        <h2>{request.title}</h2>
+      <form
+        className="confirm-card"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (busy) return;
+          const value = String(new FormData(event.currentTarget).get('value') ?? '').trim();
+          if (request.input && !value) {
+            setError('请输入标题');
+            return;
+          }
+          setBusy(true);
+          setError('');
+          try {
+            await request.onConfirm(value);
+            onClose();
+          } catch (cause) {
+            setError(cause instanceof Error ? cause.message : '操作失败');
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <h2 id={headingId}>{request.title}</h2>
         {request.description && <p className="confirm-desc">{request.description}</p>}
+        {request.input && (
+          <label className="confirm-input">
+            {request.input.label}
+            <input
+              name="value"
+              defaultValue={request.input.value}
+              maxLength={request.input.maxLength}
+              disabled={busy}
+            />
+          </label>
+        )}
         {error && (
           <p className="confirm-error" role="alert">
             {error}
@@ -70,26 +106,14 @@ export function ConfirmDialog({
             {request.cancelLabel ?? '取消'}
           </button>
           <button
-            type="button"
+            type="submit"
             className={request.destructive ? 'btn-danger' : 'primary'}
             disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              setError('');
-              try {
-                await request.onConfirm();
-                onClose();
-              } catch (cause) {
-                setError(cause instanceof Error ? cause.message : '操作失败');
-              } finally {
-                setBusy(false);
-              }
-            }}
           >
             {busy ? '处理中…' : (request.confirmLabel ?? '确认')}
           </button>
         </div>
-      </div>
+      </form>
     </dialog>
   );
 }

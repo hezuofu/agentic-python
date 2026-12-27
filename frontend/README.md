@@ -42,4 +42,5 @@ npm test
 Start the [local workspace API](../docs/http.md#local-workspace-api) on port
 `8000` for Vite development. The production build is served by the same FastAPI
 factory at the site root (for example `http://127.0.0.1:8000/`). `npm test` runs the built client in Chromium against
-FastAPI and temporary SQLite databases on port `8194`, using a deterministic model.
+FastAPI and fresh temporary SQLite databases on a per-run loopback port, using
+a deterministic model. It does not reuse an existing server.

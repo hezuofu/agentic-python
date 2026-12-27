@@ -1,4 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
+import { resetConfig } from './reset-config';
+
+test.beforeEach(async ({ request }) => {
+  await resetConfig(request);
+});
 
 async function unlock(page: Page) {
   const nav = page.getByRole('navigation', { name: '功能导航' });

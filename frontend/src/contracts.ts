@@ -53,6 +53,8 @@ export interface Artifact {
   name: string;
   media_type: 'text/plain' | 'application/json' | 'image/png' | 'image/jpeg';
   size: number;
+  uri?: string | null;
+  etag?: string | null;
 }
 export interface Result {
   run_id: string;

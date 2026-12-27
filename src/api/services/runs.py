@@ -108,7 +108,8 @@ class RunService:
     def __init__(
         self,
         *,
-        factory: Callable[[], AgentRuntime] | None,
+        factory: Callable[[str | None], AgentRuntime] | None,
+        managed_models: bool,
         tenant_runtime_factory: Callable[[TenantPrincipal], AgentRuntime] | None,
         tenant_agent: str,
         limits: ChatLimits,
@@ -121,6 +122,7 @@ class RunService:
         model_catalog: ModelCatalog | None = None,
     ) -> None:
         self.factory = factory
+        self.managed_models = managed_models
         self.model_catalog = model_catalog or ModelCatalog()
         self.tenant_runtime_factory = tenant_runtime_factory
         self.tenant_agent = tenant_agent
@@ -195,9 +197,7 @@ class RunService:
         self, result: RunResult, payload: ChatResult, principal: TenantPrincipal | None
     ) -> None:
         if self.artifact_store is not None and principal is not None:
-            payload.artifacts = await self.artifact_store.record(
-                principal, payload.run_id, result, payload.output
-            )
+            payload.artifacts = await self.artifact_store.record(principal, payload.run_id, result)
 
     def _validate_model(self, model: str | None) -> None:
         if model is not None and not self.model_catalog.allows(model):
@@ -223,14 +223,15 @@ class RunService:
         with tenant_scope(principal) if principal is not None else nullcontext():
             if self.tenant_runtime_factory is None:
                 assert self.factory is not None
-                runtime = self.factory()
+                runtime = self.factory(model)
             else:
                 assert principal is not None
                 runtime = self.tenant_runtime_factory(principal)
             try:
                 if principal is not None and runtime.agent.name != self.tenant_agent:
                     raise ValueError("Runtime factory returned the wrong entry agent")
-                self._apply_model(runtime, model)
+                if not self.managed_models:
+                    self._apply_model(runtime, model)
                 yield runtime
             finally:
                 with CancelScope(shield=True):

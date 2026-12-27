@@ -1,9 +1,15 @@
 import { expect, test, type Page } from '@playwright/test';
+import { resetConfig } from './reset-config';
+
+test.beforeEach(async ({ request }) => {
+  await resetConfig(request);
+});
 
 async function unlock(page: Page) {
   const nav = page.getByRole('navigation', { name: '功能导航' });
-  // The preview server auto-connects with a demo token on load; just wait for it.
+  // Wait for auto-connect before testing commands guarded by connection state.
   await expect(nav).toBeVisible();
+  await expect(page.getByText('Gateway ready', { exact: true })).toBeVisible();
   await expect(page.getByRole('dialog')).toBeHidden();
 }
 
@@ -67,6 +73,43 @@ test('pins a session into the PINNED group and persists it across reloads', asyn
   await history.getByRole('button', { name: '取消置顶 pin this conversation' }).click();
   await expect(history.getByText('PINNED')).toHaveCount(0);
 });
+test('renames a conversation, retries a failed save, and persists the title', async ({ page }) => {
+  await page.goto('/');
+  await unlock(page);
+  await page.getByLabel('消息', { exact: true }).fill('Original thread title');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Original thread title' })).toBeVisible();
+  await page.getByRole('button', { name: '会话菜单' }).click();
+  await page.getByRole('menuitem', { name: '重命名对话' }).click();
+  const dialog = page.getByRole('dialog', { name: '重命名对话' });
+  const input = dialog.getByLabel('对话标题');
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('Original thread title');
+  await input.fill('   ');
+  await input.press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText('请输入标题');
+  const sessionPath = new RegExp('/v1/sessions/[^/]+$');
+  await page.route(sessionPath, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    await route.fulfill({ status: 503, json: { code: 'try_again' } });
+  });
+  await input.fill('Renamed thread title');
+  await dialog.getByRole('button', { name: '保存' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('try again');
+  await expect(input).toHaveValue('Renamed thread title');
+  await page.unroute(sessionPath);
+  await dialog.getByRole('button', { name: '保存' }).click();
+  await expect(dialog).toHaveCount(0);
+  const heading = page.getByRole('heading', { name: 'Renamed thread title' });
+  await expect(heading).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Renamed thread title', exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await unlock(page);
+  await expect(heading).toBeVisible();
+});
+
 test('rejects invalid preferences without losing valid preferences', async ({ page }) => {
   await page.goto('/#/settings');
   await page.getByRole('button', { name: '数据', exact: true }).click();
@@ -95,7 +138,7 @@ test('applies new-chat defaults to the first foreground run', async ({ page }) =
   await page.getByLabel('默认工作目录').fill('/workspace/defaults');
   await page.getByLabel('权限审批', { exact: true }).selectOption('auto');
   await page.getByRole('button', { name: '模型', exact: true }).click();
-  await page.locator('.list-row').filter({ hasText: 'fast-mini' }).getByRole('button').click();
+  await page.getByLabel('对话默认偏好').selectOption('fast-mini');
   await page.getByRole('button', { name: '关闭设置' }).click();
   await page.getByRole('button', { name: '新对话', exact: true }).click();
   await expect(page.getByRole('button', { name: '模型选择' })).toContainText('fast-mini');
@@ -138,11 +181,7 @@ test('uses the selected profile model unless the model preference overrides it',
   await expect(page.getByRole('button', { name: '模型选择' })).toContainText('fast-mini');
   await page.goto('/#/settings');
   await page.getByRole('button', { name: '模型', exact: true }).click();
-  await page
-    .locator('.list-row')
-    .filter({ hasText: 'agnes-3.0-flash' })
-    .getByRole('button')
-    .click();
+  await page.getByLabel('对话默认偏好').selectOption('agnes-3.0-flash');
   await page.getByRole('button', { name: '关闭设置' }).click();
   await expect(page.getByRole('button', { name: '模型选择' })).toContainText('agnes-3.0-flash');
 });

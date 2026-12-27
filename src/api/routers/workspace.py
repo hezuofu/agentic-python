@@ -56,6 +56,14 @@ def workspace_router(store: WorkspaceStore, identity: PrincipalDependency) -> AP
     def history(session_id: ResourceId, principal: Annotated[TenantPrincipal, Depends(identity)]):
         return store.history(principal, session_id)
 
+    @router.patch("/sessions/{session_id}", response_model=SessionView)
+    def rename_session(
+        session_id: ResourceId,
+        body: TitleRequest,
+        principal: Annotated[TenantPrincipal, Depends(identity)],
+    ) -> SessionView:
+        return store.rename_session(principal, session_id, body.title)
+
     @router.get("/sessions/{session_id}/versions", response_model=list[SessionVersion])
     def versions(session_id: ResourceId, principal: Annotated[TenantPrincipal, Depends(identity)]):
         return store.versions(principal, session_id)

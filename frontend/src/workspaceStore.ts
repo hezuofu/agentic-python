@@ -224,7 +224,7 @@ export class WorkspaceStore {
     const runId = versions.find((item) => item.version === history.version)?.run_id;
     const [steps, artifacts] = await Promise.all([
       runId ? this.api.steps(id, runId) : [],
-      runId ? this.api.artifacts(runId) : [],
+      runId ? this.api.files(runId) : [],
     ]);
     if (epoch !== this.epoch) throw new DOMException('Selection changed', 'AbortError');
     this.resetSelection();
@@ -290,6 +290,19 @@ export class WorkspaceStore {
     else await this.execute({ ...request, mode });
   }
 
+  async renameSession(id: string, title: string) {
+    const api = this.api;
+    const updated = await api.renameSession(id, title);
+    if (this.api !== api || !this.state.ready) return;
+    const { sessions, history } = this.state;
+    this.set({
+      sessions: sessions.map((session) =>
+        session.id === id ? { ...session, title: updated.title } : session,
+      ),
+      history: history?.id === id ? { ...history, title: updated.title } : history,
+    });
+  }
+
   async deleteSession(id: string) {
     await this.api.deleteSession(id);
     sessionStorage.removeItem(storageKey(id));
@@ -343,7 +356,7 @@ export class WorkspaceStore {
     const runId = this.state.versions.find((item) => item.version === version)?.run_id;
     const [steps, artifacts, history] = await Promise.all([
       runId ? this.api.steps(id, runId) : [],
-      keepArtifacts ? this.state.artifacts : runId ? this.api.artifacts(runId) : [],
+      keepArtifacts ? this.state.artifacts : runId ? this.api.files(runId) : [],
       showHistory ? this.api.history(id, version) : this.state.history,
     ]);
     if (epoch !== this.epoch) return;

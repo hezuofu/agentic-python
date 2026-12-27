@@ -31,14 +31,18 @@ def _context_budget_from_env() -> ContextBudget | None:
 
 
 def _default_runtime(
-    context_budget: ContextBudget | None, skill_catalog: LocalSkillCatalog | None
+    context_budget: ContextBudget | None,
+    skill_catalog: LocalSkillCatalog | None,
+    model_factory: Callable[[str | None], ChatCompletionsHTTPModel] | None = None,
+    model_name: str | None = None,
 ) -> AgentRuntime:
     db_path = os.getenv("AGENTIC_MEMORY_DB_PATH", "").strip()
     plugins = [MemoryPlugin(SQLiteLongTermMemory(db_path))] if db_path else []
+    model = model_factory(model_name) if model_factory else ChatCompletionsHTTPModel.from_env()
     return AgentRuntime(
         Agent(
             "chat",
-            model=ChatCompletionsHTTPModel.from_env(),
+            model=model,
             tool_sets=skill_catalog if skill_catalog is not None else [],
         ),
         plugins=plugins,
@@ -53,11 +57,19 @@ def resolve_defaults(
     skill_catalog: LocalSkillCatalog | None,
     limits: ChatLimits | None,
     available_models: Iterable[str] | None,
-) -> tuple[Callable[[], AgentRuntime] | None, ChatLimits, ModelCatalog]:
-    if runtime_factory is None and use_default_runtime:
-        runtime_factory = partial(_default_runtime, _context_budget_from_env(), skill_catalog)
+    model_factory: Callable[[str | None], ChatCompletionsHTTPModel] | None = None,
+) -> tuple[Callable[[str | None], AgentRuntime] | None, ChatLimits, ModelCatalog]:
+    factory: Callable[[str | None], AgentRuntime] | None = None
+    if runtime_factory is not None:
+
+        def factory(_model: str | None) -> AgentRuntime:
+            return runtime_factory()
+    elif use_default_runtime:
+        factory = partial(
+            _default_runtime, _context_budget_from_env(), skill_catalog, model_factory
+        )
     return (
-        runtime_factory,
+        factory,
         ChatLimits.from_env() if limits is None else limits,
         ModelCatalog.from_env() if available_models is None else ModelCatalog(available_models),
     )

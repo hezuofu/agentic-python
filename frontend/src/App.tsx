@@ -1,4 +1,12 @@
-import { ChevronDown, FlipHorizontal2, Lock, MessageSquare, PanelRight, Plus } from 'lucide-react';
+import {
+  ChevronDown,
+  FlipHorizontal2,
+  Lock,
+  MessageSquare,
+  PanelRight,
+  Pencil,
+  Plus,
+} from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { localSessionToken } from './api';
 import { AgentsPage, ConnectorsPage, MemoryPage, SkillsPage } from './components/Capabilities';
@@ -10,10 +18,40 @@ import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
 import { TaskPage } from './components/TaskPage';
 import { Toasts, type ToastItem } from './components/Toast';
+import { ModelsPage } from './components/pages/ModelsPage';
 import { SettingsPage } from './components/pages/SettingsPage';
+import type { Json } from './contracts';
 import { applyTheme, makeId, usePreferences } from './preferences';
 import { currentRoute, isOverlayRoute, pageTitles, type Route } from './routes';
 import { WorkspaceStore } from './workspaceStore';
+
+function categoryPayloads(
+  prefs: ReturnType<typeof usePreferences>[0],
+): Record<string, Record<string, Json>> {
+  return {
+    general: {
+      approvalMode: prefs.settings.approvalMode,
+      defaultModel: prefs.settings.defaultModel,
+      workdir: prefs.settings.workdir,
+      showToolCalls: prefs.settings.showToolCalls,
+      notifications: prefs.settings.notifications,
+      windowLayout: prefs.settings.windowLayout,
+    },
+    appearance: {
+      theme: prefs.theme,
+      uiScale: prefs.settings.uiScale,
+      chatTextSize: prefs.settings.chatTextSize,
+      glass: prefs.settings.glass,
+      reducedMotion: prefs.settings.reducedMotion,
+      hud: prefs.hud,
+    },
+    profiles: {
+      profiles: prefs.profiles as unknown as Json,
+      activeProfileId: prefs.activeProfileId,
+    },
+    shortcuts: { pins: prefs.pins as unknown as Json },
+  };
+}
 
 const sidebarBreakpoint = window.matchMedia('(max-width: 1024px)');
 const narrowSidebar = () => sidebarBreakpoint.matches;
@@ -36,6 +74,7 @@ export function App() {
   const collapsed = narrow ? !sidebarOpen : desktopCollapsed;
   const drawerOpen = narrow && sidebarOpen && state.ready;
   const [detailsOpen, setDetailsOpen] = useState(() => !narrowSidebar());
+  const [focusArtifact, setFocusArtifact] = useState<{ id: string; seq: number }>();
   const detailsButton = useRef<HTMLButtonElement>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -77,6 +116,68 @@ export function App() {
   useEffect(() => {
     store.configureChatDefaults({ models: [defaultModel, profileModel], approvalMode, workdir });
   }, [store, defaultModel, profileModel, approvalMode, workdir]);
+
+  const configLoaded = useRef(false);
+  const configHydrated = useRef(false);
+  const skipConfigSync = useRef(false);
+  useEffect(() => {
+    if (!state.ready || configLoaded.current) return;
+    configLoaded.current = true;
+    void (async () => {
+      try {
+        const api = store.client;
+        const [general, appearance, profiles, shortcuts] = await Promise.all([
+          api.config('general'),
+          api.config('appearance'),
+          api.config('profiles'),
+          api.config('shortcuts'),
+        ]);
+        configHydrated.current = true;
+        if (!Object.keys({ ...general, ...appearance, ...profiles, ...shortcuts }).length) {
+          await Promise.all(
+            Object.entries(categoryPayloads(prefs)).map(([category, values]) =>
+              api.putConfig(category, values),
+            ),
+          );
+          return;
+        }
+        skipConfigSync.current = true;
+        updatePrefs((current) => ({
+          ...current,
+          theme: appearance.theme === 'dark' ? 'dark' : 'light',
+          hud: typeof appearance.hud === 'boolean' ? appearance.hud : current.hud,
+          pins: Array.isArray(shortcuts.pins) ? (shortcuts.pins as string[]) : current.pins,
+          profiles:
+            Array.isArray(profiles.profiles) && profiles.profiles.length
+              ? (profiles.profiles as unknown as typeof current.profiles)
+              : current.profiles,
+          activeProfileId:
+            typeof profiles.activeProfileId === 'string'
+              ? profiles.activeProfileId
+              : current.activeProfileId,
+          settings: {
+            ...current.settings,
+            ...(general as Partial<typeof current.settings>),
+            ...(appearance as Partial<typeof current.settings>),
+          },
+        }));
+      } catch {
+        configHydrated.current = true;
+      }
+    })();
+  }, [state.ready, store, prefs, updatePrefs]);
+
+  useEffect(() => {
+    if (!state.ready || !configHydrated.current) return;
+    if (skipConfigSync.current) {
+      skipConfigSync.current = false;
+      return;
+    }
+    const api = store.client;
+    for (const [category, values] of Object.entries(categoryPayloads(prefs))) {
+      void api.putConfig(category, values).catch(() => {});
+    }
+  }, [prefs, state.ready, store]);
 
   useEffect(() => {
     if (autoConnect.current) return;
@@ -324,6 +425,26 @@ export function App() {
                     >
                       <Plus aria-hidden="true" /> 新建对话
                     </button>
+                    {state.history && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={state.busy}
+                        onClick={() => {
+                          const session = state.history;
+                          if (!session) return;
+                          setTitleMenuOpen(false);
+                          setConfirmRequest({
+                            title: '重命名对话',
+                            input: { label: '对话标题', value: session.title, maxLength: 200 },
+                            confirmLabel: '保存',
+                            onConfirm: (title) => store.renameSession(session.id, title),
+                          });
+                        }}
+                      >
+                        <Pencil aria-hidden="true" /> 重命名对话
+                      </button>
+                    )}
                     {state.sessions.slice(0, 8).map((session) => (
                       <button
                         key={session.id}
@@ -414,12 +535,17 @@ export function App() {
                 state={state}
                 store={store}
                 onSend={send}
+                onOpenArtifact={(id) => {
+                  setDetailsOpen(true);
+                  setFocusArtifact({ id, seq: Date.now() });
+                }}
               />
               {showDetails && (
                 <Inspector
                   key={state.history?.id}
                   state={state}
                   store={store}
+                  focusArtifact={focusArtifact}
                   onClose={() => {
                     setDetailsOpen(false);
                     window.requestAnimationFrame(() => detailsButton.current?.focus());
@@ -437,6 +563,8 @@ export function App() {
             <SkillsPage state={state} store={store} />
           ) : route === 'connectors' ? (
             <ConnectorsPage state={state} store={store} />
+          ) : route === 'models' ? (
+            <ModelsPage store={store} onNotify={notify} onConfirm={setConfirmRequest} />
           ) : (
             <AgentsPage state={state} store={store} />
           )}
@@ -468,7 +596,6 @@ export function App() {
       <CommandPalette
         open={commandOpen}
         state={state}
-        store={store}
         theme={prefs.theme}
         pinned={prefs.pins}
         showDetails={showDetails}

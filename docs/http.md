@@ -158,6 +158,7 @@ storage services. JSON request and response contracts appear in `/openapi.json`.
 | --- | --- |
 | Projects and sessions | `GET/POST /v1/projects` and `GET/POST /v1/projects/{project_id}/sessions`. Pass `session_id` to either chat endpoint. |
 | History and branching | `GET/DELETE /v1/sessions/{id}`, `GET /v1/sessions/{id}/versions`, and `POST /v1/sessions/{id}/branch` with `title` and `version`. |
+| Rename conversation | `PATCH /v1/sessions/{id}` with `title` (1–200 characters after trimming). Only the owner can rename it. Existing messages, runs, and versions are unchanged. |
 | Conversation search | `POST /v1/sessions/search` with `query` and optional `limit` (1–50, default 20) and `offset` (default 0). |
 | Step checkpoints | `GET /v1/sessions/{id}/runs/{run_id}/steps` and `POST .../steps/{turn}/branch` with `title`. Submit `mode: "continue"` and the new `session_id` to either chat endpoint to continue from that step. |
 | Plan and execute | Submit `mode: "plan_only"` to receive `output.steps`. Edit the steps and submit them as `plan.steps` in execute mode. Planning skips tool discovery and does not commit session history. |
@@ -212,6 +213,8 @@ included in the message and does not change the server process's working
 directory. Automatic approval from settings applies only to the first
 foreground execution of a new chat; it does not apply to background tasks or
 subsequent runs. Importing settings always resets the default to manual approval.
+Use the conversation menu beside the title to rename the current conversation.
+The new title is saved on the server and appears in history and search.
 
 The web client is a three-column workspace: a sidebar with search, projects,
 chat history, background tasks and capability screens (`#/memory`, `#/skills`,
@@ -238,10 +241,21 @@ Restart the example after changing the catalog. The authenticated agent can load
 registered instructions through `load_skill` when relevant to the conversation.
 
 The composer exposes model, permission, working-directory, file and voice
-controls. `GET /v1/models` lists `AGENT_MODEL_MODEL` followed by the optional
-comma-separated `AGENT_MODEL_ALTERNATIVES`; a `model` field on chat requests
-switches the runtime model to one of those names (other names return
-`422 model_unavailable`). Permission mode selects between per-call approval
+controls. The local workspace seeds its model catalog from `AGENT_MODEL_MODEL`
+and the optional comma-separated `AGENT_MODEL_ALTERNATIVES`. `GET /v1/models`
+lists enabled models. A chat request's `model` uses that model's configured
+endpoint, credentials, and parameters; unknown or disabled names return
+`422 model_unavailable`. Changing a model's endpoint requires supplying an API
+key again. Custom runtime factories retain control over their own transport.
+
+The shared configuration and model management endpoints are restricted to the
+workspace operator. When embedding these stores in `create_app`, designate an
+operator using `workspace_operator=(tenant_id, subject)`. The authenticated
+model-name list remains available to chat users. For the `files` configuration,
+`default_backend` accepts `local` or `server`; absent or invalid legacy settings
+use the default backend.
+
+Permission mode selects between per-call approval
 cards and automatic approval of pending tool requests. The working directory
 and text attachments (up to 64 KB per file and 12000 characters in total) are
 serialized into the message input sent to the agent. Voice input uses the

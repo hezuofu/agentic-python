@@ -1,6 +1,5 @@
 import {
   Command,
-  Lock,
   MessageSquare,
   Moon,
   PanelRight,
@@ -28,7 +27,6 @@ interface CommandItem {
 export function CommandPalette({
   open,
   state,
-  store,
   theme,
   pinned,
   showDetails,
@@ -41,7 +39,6 @@ export function CommandPalette({
 }: {
   open: boolean;
   state: ReturnType<WorkspaceStore['snapshot']>;
-  store: WorkspaceStore;
   theme: Theme;
   pinned: string[];
   showDetails: boolean;
@@ -92,15 +89,6 @@ export function CommandPalette({
         run: onToggleDetails,
       });
     }
-    if (state.ready) {
-      actions.push({
-        id: 'lock',
-        group: '操作',
-        label: '锁定工作区',
-        icon: Lock,
-        run: () => store.lock(),
-      });
-    }
 
     const nav: CommandItem[] = state.ready
       ? navigation.map(({ id, label, icon }) => ({
@@ -131,7 +119,6 @@ export function CommandPalette({
     theme,
     pinned,
     showDetails,
-    store,
     onNewChat,
     onNavigate,
     onOpenSession,

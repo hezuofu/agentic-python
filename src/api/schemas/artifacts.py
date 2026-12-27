@@ -11,3 +11,8 @@ class ArtifactView(BaseModel):
     name: str
     media_type: ArtifactMediaType
     size: int
+
+
+class FileView(ArtifactView):
+    uri: str | None = None
+    etag: str | None = None

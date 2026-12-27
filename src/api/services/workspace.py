@@ -159,6 +159,17 @@ class WorkspaceStore:
                 ]
             return self._create_session(db, project_id, title, "[]")
 
+    def rename_session(self, principal: TenantPrincipal, key: str, title: str) -> SessionView:
+        with self._db() as db:
+            result = db.execute(
+                "UPDATE workspace_sessions SET title=? WHERE id=? AND project_id IN ("
+                "SELECT id FROM workspace_projects WHERE tenant=? AND subject=?)",
+                (title, key, principal.tenant_id, principal.subject),
+            )
+            if not result.rowcount:
+                raise WorkspaceError("session_not_found", 404)
+            return SessionView.model_validate(dict(self._session(db, principal, key)))
+
     def search_sessions(
         self, principal: TenantPrincipal, query: str, *, limit: int, offset: int
     ) -> SessionSearchPage:

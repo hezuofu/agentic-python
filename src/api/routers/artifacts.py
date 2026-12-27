@@ -23,11 +23,11 @@ def artifact_router(store: ArtifactStore, identity: PrincipalDependency) -> APIR
         return store.list(principal, run_id)
 
     @router.get("/{artifact_id}")
-    def preview(
+    async def preview(
         run_id: ResourceId,
         artifact_id: ResourceId,
         principal: Annotated[TenantPrincipal, Depends(identity)],
     ) -> Response:
-        return store.preview(principal, run_id, artifact_id)
+        return await store.preview(principal, run_id, artifact_id)
 
     return router

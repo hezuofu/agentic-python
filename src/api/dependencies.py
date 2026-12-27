@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import inspect
 import logging
 from collections.abc import Awaitable, Callable
@@ -17,6 +15,17 @@ from api.limits import ChatLimits
 logger = logging.getLogger(__name__)
 _bearer = HTTPBearer(auto_error=False)
 PrincipalDependency = Callable[..., Awaitable[TenantPrincipal | None]]
+
+
+def operator_dependency(
+    identity: PrincipalDependency, owner: tuple[str, str]
+) -> PrincipalDependency:
+    async def operator(principal: Annotated[TenantPrincipal, Depends(identity)]) -> TenantPrincipal:
+        if (principal.tenant_id, principal.subject) != owner:
+            raise _ChatAccessError(403)
+        return principal
+
+    return operator
 
 
 def principal_dependency(

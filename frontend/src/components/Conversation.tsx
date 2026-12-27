@@ -7,7 +7,9 @@ import {
   Clock,
   ClipboardList,
   Copy,
+  FileText,
   Folder,
+  Image as ImageIcon,
   Loader2,
   MessageSquare,
   Mic,
@@ -34,7 +36,7 @@ import {
 } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { HistoryMessage, Json, ToolCallRecord } from '../contracts';
+import type { Artifact, HistoryMessage, Json, ToolCallRecord } from '../contracts';
 import { display, type TraceStep, type WorkspaceStore } from '../workspaceStore';
 
 type State = ReturnType<WorkspaceStore['snapshot']>;
@@ -167,25 +169,110 @@ export function parseThread(messages: HistoryMessage[]): Entry[] {
 
 const markdownPlugins = [remarkGfm];
 const hiddenMarkdownElements = ['img'];
-const markdownComponents: Components = {
-  pre: ({ children }) => <pre tabIndex={0}>{children}</pre>,
-  table: ({ children }) => (
-    <div className="markdown-table-scroll" role="region" aria-label="回复表格" tabIndex={0}>
-      <table>{children}</table>
-    </div>
-  ),
-};
+const artifactScheme = 'artifact://';
 
-const ReplyText = memo(function ReplyText({ text }: { text: string }) {
+function artifactBasename(value: string): string {
+  const clean = value.split(/[?#]/)[0].replace(/^(sandbox:|file:)/i, '');
+  return clean.split('/').pop()?.trim().toLowerCase() ?? '';
+}
+
+function findArtifact(text: string, artifacts: Artifact[]): Artifact | undefined {
+  const name = artifactBasename(text);
+  if (!name) return undefined;
+  return artifacts.find((item) => item.name.toLowerCase() === name);
+}
+
+// Link bare artifact filenames in prose while leaving code fences, inline code
+// and existing Markdown links untouched.
+function linkifyArtifacts(text: string, artifacts: Artifact[]): string {
+  if (!artifacts.length) return text;
+  const protectedPattern = /(```[\s\S]*?```|`[^`\n]+`|\[[^\]\n]*\]\([^)\n]*\))/g;
+  return text
+    .split(protectedPattern)
+    .map((segment) => {
+      if (segment.startsWith('```') || segment.startsWith('`') || segment.startsWith('[')) {
+        return segment;
+      }
+      return segment.replace(/([\w.-]+(?:\/[\w.-]+)*\.[A-Za-z0-9]+)/g, (match) => {
+        const target = findArtifact(match, artifacts);
+        return target ? `[${match}](${artifactScheme}${encodeURIComponent(target.id)})` : match;
+      });
+    })
+    .join('');
+}
+
+const noArtifacts: Artifact[] = [];
+
+const ReplyText = memo(function ReplyText({
+  text,
+  artifacts = noArtifacts,
+  onOpenArtifact,
+}: {
+  text: string;
+  artifacts?: Artifact[];
+  onOpenArtifact?: (id: string) => void;
+}) {
+  const components = useMemo<Components>(
+    () => ({
+      pre: ({ children }) => <pre tabIndex={0}>{children}</pre>,
+      table: ({ children }) => (
+        <div className="markdown-table-scroll" role="region" aria-label="回复表格" tabIndex={0}>
+          <table>{children}</table>
+        </div>
+      ),
+      a: ({ href, children }) => {
+        const target = href?.startsWith(artifactScheme)
+          ? artifacts.find(
+              (item) => item.id === decodeURIComponent(href.slice(artifactScheme.length)),
+            )
+          : (findArtifact(href ?? '', artifacts) ??
+            findArtifact(String(children ?? ''), artifacts));
+        if (target && onOpenArtifact) {
+          return (
+            <button
+              type="button"
+              className="inline-file-link"
+              title={`在右侧预览 ${target.name}`}
+              onClick={() => onOpenArtifact(target.id)}
+            >
+              <FileText aria-hidden="true" />
+              <span>{children}</span>
+            </button>
+          );
+        }
+        return <a href={href}>{children}</a>;
+      },
+      code: ({ children, className }) => {
+        if (!className && !String(children).includes('\n')) {
+          const target = findArtifact(String(children), artifacts);
+          if (target && onOpenArtifact) {
+            return (
+              <button
+                type="button"
+                className="inline-file-link"
+                title={`在右侧预览 ${target.name}`}
+                onClick={() => onOpenArtifact(target.id)}
+              >
+                <FileText aria-hidden="true" />
+                <span>{children}</span>
+              </button>
+            );
+          }
+        }
+        return <code className={className}>{children}</code>;
+      },
+    }),
+    [artifacts, onOpenArtifact],
+  );
   return (
     <div className="markdown">
       <Markdown
         skipHtml
         disallowedElements={hiddenMarkdownElements}
-        components={markdownComponents}
+        components={components}
         remarkPlugins={markdownPlugins}
       >
-        {text}
+        {linkifyArtifacts(text, artifacts)}
       </Markdown>
     </div>
   );
@@ -944,10 +1031,12 @@ export function Conversation({
   state,
   store,
   onSend,
+  onOpenArtifact,
 }: {
   state: State;
   store: WorkspaceStore;
   onSend?: (text: string, mode: Mode) => Promise<boolean>;
+  onOpenArtifact?: (id: string) => void;
 }) {
   const { history, run, draft, task, busy } = state;
   const [message, setMessage] = useState('');
@@ -1130,12 +1219,49 @@ export function Conversation({
                   <header className="msg-head">
                     <span className="msg-author">Agentic</span>
                   </header>
-                  {entry.text && <ReplyText text={entry.text} />}
+                  {entry.text && (
+                    <ReplyText
+                      text={entry.text}
+                      artifacts={state.artifacts}
+                      onOpenArtifact={onOpenArtifact}
+                    />
+                  )}
                   {entry.tools.length > 0 && <ToolList tools={entry.tools} />}
                   {entry.text && <CopyReply text={entry.text} />}
                 </div>
               </article>
             ),
+          )}
+          {state.artifacts.length > 0 && (
+            <div className="msg-artifacts">
+              <div className="msg-artifacts-head">
+                <span>查看所有产物 ({state.artifacts.length})</span>
+              </div>
+              <div className="msg-artifacts-grid">
+                {state.artifacts.map((artifact) => {
+                  const Icon =
+                    artifact.media_type === 'image/png' || artifact.media_type === 'image/jpeg'
+                      ? ImageIcon
+                      : FileText;
+                  return (
+                    <button
+                      key={artifact.id}
+                      type="button"
+                      className="msg-artifact-card"
+                      aria-label="在右侧打开产物"
+                      title={`在右侧预览 ${artifact.name}`}
+                      onClick={() => onOpenArtifact?.(artifact.id)}
+                    >
+                      <Icon aria-hidden="true" />
+                      <span className="msg-artifact-name" aria-hidden="true">
+                        {artifact.name}
+                      </span>
+                      <small aria-hidden="true">{formatSize(artifact.size)}</small>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
           {liveVisible && <LiveRun state={state} store={store} />}
           {draft && (

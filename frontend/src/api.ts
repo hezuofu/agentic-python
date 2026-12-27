@@ -24,6 +24,25 @@ import type {
 } from './contracts';
 import { readEvents } from './sse';
 
+export interface ModelDetail {
+  id: string;
+  name: string;
+  base_url: string;
+  params: Record<string, Json>;
+  is_default: boolean;
+  enabled: boolean;
+  has_key: boolean;
+}
+
+export interface ModelPayload {
+  name: string;
+  base_url: string;
+  api_key?: string;
+  params: Record<string, Json>;
+  is_default: boolean;
+  enabled: boolean;
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -78,7 +97,12 @@ export class WorkspaceApi {
     const response = await fetch(`/v1${path}`, { ...options, headers, signal, cache: 'no-store' });
     if (!response.ok) {
       const error = await response.json().catch(() => null);
-      const code = typeof error?.code === 'string' ? error.code : `HTTP ${response.status}`;
+      const code =
+        typeof error?.code === 'string'
+          ? error.code
+          : typeof error?.detail?.code === 'string'
+            ? error.detail.code
+            : `HTTP ${response.status}`;
       throw new ApiError(response.status, code);
     }
     return response;
@@ -114,6 +138,12 @@ export class WorkspaceApi {
   history(id: string, version?: number) {
     const suffix = version === undefined ? '' : `/versions/${version}`;
     return this.json<History>(`/sessions/${id}${suffix}`);
+  }
+  renameSession(id: string, title: string) {
+    return this.json<Session>(`/sessions/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    });
   }
   deleteSession(id: string) {
     return this.request(`/sessions/${id}`, { method: 'DELETE' });
@@ -161,8 +191,24 @@ export class WorkspaceApi {
   artifacts(id: string) {
     return this.json<Artifact[]>(`/runs/${id}/artifacts`);
   }
+  files(runId?: string) {
+    const query = runId ? `?run_id=${encodeURIComponent(runId)}` : '';
+    return this.json<Artifact[]>(`/files${query}`);
+  }
+  file(id: string) {
+    return this.json<Artifact>(`/files/${encodeURIComponent(id)}`);
+  }
+  fileContent(id: string) {
+    return this.request(`/files/${encodeURIComponent(id)}/content`);
+  }
+  fileUrl(id: string) {
+    return this.json<{ url: string; expires_in: number }>(`/files/${encodeURIComponent(id)}/url`);
+  }
+  deleteFile(id: string) {
+    return this.request(`/files/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
   preview(artifact: Artifact) {
-    return this.request(`/runs/${artifact.run_id}/artifacts/${artifact.id}`);
+    return this.fileContent(artifact.id);
   }
 
   memories() {
@@ -191,6 +237,30 @@ export class WorkspaceApi {
   }
   models() {
     return this.json<ModelInfo[]>('/models');
+  }
+  config(category: string) {
+    return this.json<Record<string, Json>>(`/config/${encodeURIComponent(category)}`);
+  }
+  putConfig(category: string, values: Record<string, Json>) {
+    return this.json<Record<string, Json>>(`/config/${encodeURIComponent(category)}`, {
+      method: 'PUT',
+      body: JSON.stringify(values),
+    });
+  }
+  modelDetails() {
+    return this.json<ModelDetail[]>('/models/details');
+  }
+  createModel(body: ModelPayload) {
+    return this.post<ModelDetail>('/models', body);
+  }
+  updateModel(id: string, body: ModelPayload) {
+    return this.json<ModelDetail>(`/models/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+  deleteModel(id: string) {
+    return this.request(`/models/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
   orchestrate(tasks: AgentTaskSpec[], maxConcurrency = 4) {
     return this.post<Orchestration>('/agents/orchestrate', {

@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from agentic import Agent, AgentRuntime, ModelResponse, ToolCall, function_tool
+from agentic import Agent, AgentRuntime, Message, ModelResponse, ToolCall, function_tool
 from agentic.checkpoints import SQLiteRunCheckpointStore
 from agentic.tenancy import TenantPrincipal
 
@@ -24,17 +24,36 @@ def workspace(tmp_path):
         calls.append(value)
         return value
 
+    @function_tool
+    def write_file(path: str, content: str) -> dict:
+        return {"path": path, "content": content}
+
     class Model:
         async def generate(self, messages, tools, *, system):
             last = messages[-1].content
+            if any(
+                isinstance(item, Message) and item.role == "tool" and item.name == "write_file"
+                for item in messages
+            ):
+                return ModelResponse(text="Done")
             if last == "plan":
                 assert not tools
                 return ModelResponse(text='{"steps":["Draft the reply"]}')
+            if "approved_plan" in last:
+                return ModelResponse(
+                    tool_calls=[
+                        ToolCall(
+                            "write_file",
+                            {"path": "output.txt", "content": "file: Edited step"},
+                            "1",
+                        )
+                    ]
+                )
             if last == "approve":
                 return ModelResponse(tool_calls=[ToolCall("record", {"value": "recorded"}, "1")])
             return ModelResponse(text=f"echo: {last}")
 
-    grants = {"chat": ("record",)}
+    grants = {"chat": ("record", "write_file")}
     auth = {
         "owner": TenantPrincipal("tenant", "owner", grants, True),
         "other": TenantPrincipal("tenant", "other", grants, True),
@@ -43,7 +62,7 @@ def workspace(tmp_path):
 
     def app(*, persistent_tasks=False):
         return create_app(
-            lambda: AgentRuntime(Agent("chat", model=Model(), tools=[record])),
+            lambda: AgentRuntime(Agent("chat", model=Model(), tools=[record, write_file])),
             authenticate=auth.get,
             checkpoint_store=SQLiteRunCheckpointStore(tmp_path / "runs.db", revision="test"),
             workspace_store=WorkspaceStore(tmp_path / "workspace.db"),
@@ -69,6 +88,39 @@ async def create_session(http, *, project_title="Project", title="Chat"):
     response = await http.post(f"/v1/projects/{project_id}/sessions", json={"title": title})
     assert response.status_code == 201
     return response.json()["id"]
+
+
+async def test_rename_session_preserves_history_and_isolates_accounts(workspace):
+    make_app, _ = workspace
+    app = make_app()
+    async with (
+        client(app) as http,
+        client(app, "other") as other,
+        client(app, "foreign") as foreign,
+    ):
+        session_id = await create_session(http, title="Old title")
+        path = f"/v1/sessions/{session_id}"
+        assert (
+            await http.post("/v1/chat", json={"session_id": session_id, "input": "hello"})
+        ).is_success
+        before = (await http.get(path)).json()
+        for outsider in (other, foreign):
+            assert (await outsider.patch(path, json={"title": "Denied"})).status_code == 404
+        for invalid in ("   ", "a" * 201, 7):
+            assert (await http.patch(path, json={"title": invalid})).status_code == 422
+        assert (await http.get(path)).json() == before
+        updated = await http.patch(path, json={"title": "  New title  "})
+        assert updated.status_code == 200, updated.text
+        assert updated.json() == {
+            k: v for k, v in (before | {"title": "New title"}).items() if k != "history"
+        }
+
+    async with client(make_app()) as http:
+        assert (await http.get(path)).json() == before | {"title": "New title"}
+        matches = await http.post("/v1/sessions/search", json={"query": "new title"})
+        assert [item["id"] for item in matches.json()["items"]] == [session_id]
+        old = await http.post("/v1/sessions/search", json={"query": "old title"})
+        assert old.json()["items"] == []
 
 
 async def test_session_search_matches_persisted_history_and_isolates_accounts(workspace):
@@ -154,11 +206,14 @@ async def test_workspace_plan_checkpoint_branch_and_artifact(workspace):
         )
         assert result.status_code == 200
         data = result.json()
-        assert "Edited step" in data["output"]
+        assert data["output"] == "Done"
         run_id = data["run_id"]
         assert (await http.get(path)).json()["version"] == 1
         steps = f"{path}/runs/{run_id}/steps"
-        assert (await http.get(steps)).json() == [{"turn": 0, "agent": "chat"}]
+        assert (await http.get(steps)).json() == [
+            {"turn": 0, "agent": "chat"},
+            {"turn": 1, "agent": "chat"},
+        ]
         branch = await http.post(f"{steps}/0/branch", json={"title": "Fork"})
         assert branch.status_code == 201
         branched = branch.json()["id"]
@@ -167,9 +222,11 @@ async def test_workspace_plan_checkpoint_branch_and_artifact(workspace):
             await http.post("/v1/chat", json={"input": "continue", "session_id": branched})
         ).is_success
         artifacts = f"/v1/runs/{run_id}/artifacts"
+        assert len(data["artifacts"]) == 1
+        assert data["artifacts"][0]["name"] == "output.txt"
         assert (await http.get(artifacts)).json() == data["artifacts"]
         preview = f"{artifacts}/{data['artifacts'][0]['id']}"
-        assert (await http.get(preview)).text == data["output"]
+        assert (await http.get(preview)).text == "file: Edited step"
         assert (await other.get(preview)).status_code == 404
         assert (await http.delete(path)).status_code == 204
 

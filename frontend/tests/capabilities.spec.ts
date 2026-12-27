@@ -30,3 +30,43 @@ test('browses the four capability screens', async ({ page }) => {
   await expect(page).toHaveURL(/#\/agents$/);
   await expect(page.locator('.cc-agent-card')).toHaveCount(3);
 });
+
+test('manages models from the sidebar and settings', async ({ page }) => {
+  await unlock(page);
+  await page.getByRole('link', { name: '模型', exact: true }).click();
+  await expect(page).toHaveURL(/#\/models$/);
+  await expect(page.getByRole('main').getByRole('heading', { name: '模型管理' })).toBeVisible();
+
+  const name = `ui-model-${Date.now()}`;
+  await page.getByRole('button', { name: '新增模型' }).click();
+  await page.getByLabel('模型名称').fill(name);
+  await page.getByLabel('模型 Base URL').fill('https://example.com/v1');
+  await page.getByLabel('模型 API Key').fill('sk-ui-test');
+  await page.getByLabel('模型参数 JSON').fill('{"temperature":0.2}');
+  await page.getByRole('button', { name: '保存模型' }).click();
+  const card = page.locator('.item-card').filter({ hasText: name });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('temperature');
+
+  await card.getByRole('button', { name: `编辑模型 ${name}` }).click();
+  await page.getByLabel('模型 Base URL').fill('https://second.example.com/v1');
+  await page.getByRole('button', { name: '保存模型' }).click();
+  await expect(page.getByText('更换模型端点需要重新填写 API Key')).toBeVisible();
+  await page.getByLabel('模型 API Key').fill('replacement-test-key');
+  await page.getByLabel('模型参数 JSON').fill('{"temperature":0.7}');
+  await page.getByRole('button', { name: '保存模型' }).click();
+  await expect(card).toContainText('0.7');
+  await card.getByRole('button', { name: `停用模型 ${name}` }).click();
+  await expect(card).toContainText('已停用');
+  await card.getByRole('button', { name: `启用模型 ${name}` }).click();
+
+  await page.getByRole('link', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: '模型', exact: true }).click();
+  await expect(card).toBeVisible();
+  await page.getByRole('button', { name: '关闭设置' }).click();
+
+  await page.getByRole('link', { name: '模型', exact: true }).click();
+  await card.getByRole('button', { name: `删除模型 ${name}` }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click();
+  await expect(card).toHaveCount(0);
+});

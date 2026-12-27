@@ -9,12 +9,14 @@ from fastapi.staticfiles import StaticFiles
 
 from agentic import Agent
 from agentic.checkpoints import SQLiteRunCheckpointStore
-from agentic.models import ChatCompletionsHTTPModel
 from agentic.skills import LocalSkillCatalog
 from agentic.tenancy import TenantPrincipal
 from api.auth import BearerTokens
 from api.main import create_app
 from api.services.artifacts import ArtifactStore
+from api.services.config import ConfigStore
+from api.services.models import ModelStore
+from api.services.storage import default_registry
 from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceStore
 
@@ -44,6 +46,8 @@ def create_server() -> FastAPI:
     ]
     agents: dict[str, Agent] = {}
     agent_grants: dict[str, frozenset[str]] = {"chat": grants}
+    model_store = ModelStore(root / "models.db")
+    model_store.seed_from_env()
     if os.environ.get("AGENT_MODEL_BASE_URL") and agent_names:
         # Model construction needs credentials; only wire the specialist catalog
         # when the environment is configured, so startup never fails.
@@ -51,22 +55,37 @@ def create_server() -> FastAPI:
             agent_grants[name] = grants
             agents[name] = Agent(
                 name,
-                model=ChatCompletionsHTTPModel.from_env(),
+                model=model_store.build_model(),
                 instructions=(
                     f"You are a specialist agent named {name}. Complete the assigned task."
                 ),
             )
     principal = TenantPrincipal("local", "operator", agent_grants, True)
+    config_store = ConfigStore(root / "config.db")
+    local_root = os.environ.get("AGENTIC_FILES_LOCAL_DIR", "").strip() or str(root / "local_files")
+    registry = default_registry(root / "artifacts.db", local_root=local_root)
+
+    def configured_backend() -> str:
+        chosen = config_store.get("files").get("default_backend")
+        return (
+            chosen if isinstance(chosen, str) and chosen in registry.backends else registry.default
+        )
 
     app = create_app(
         authenticate=BearerTokens({token: principal}),
         workspace_store=WorkspaceStore(root / "workspace.db"),
-        artifact_store=ArtifactStore(root / "artifacts.db"),
+        artifact_store=ArtifactStore(
+            root / "artifacts.db", registry=registry, default_backend=configured_backend
+        ),
         task_store=SQLiteTaskStore(root / "tasks.db"),
         checkpoint_store=SQLiteRunCheckpointStore(root / "runs.db", revision="workspace-v1"),
         skill_catalog=catalog,
         capability_memory_db=str(root / "memory.db"),
         capability_agents=agents or None,
+        config_store=config_store,
+        model_store=model_store,
+        workspace_operator=(principal.tenant_id, principal.subject),
+        storage_registry=registry,
     )
     frontend = _WEB_DIST
     index = frontend / "index.html"

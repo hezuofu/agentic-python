@@ -8,7 +8,8 @@ import {
   type Settings as SettingsData,
 } from '../../preferences';
 import type { WorkspaceStore } from '../../workspaceStore';
-import { EmptyState, ListRow, Overlay, SectionHeading } from '../Overlay';
+import { ListRow, Overlay, SectionHeading } from '../Overlay';
+import { ModelsManager } from './ModelsPage';
 
 type Section = 'general' | 'appearance' | 'models' | 'keybinds' | 'data';
 
@@ -47,7 +48,7 @@ export function SettingsPage({
     description?: string;
     confirmLabel?: string;
     destructive?: boolean;
-    onConfirm: () => void;
+    onConfirm: () => void | Promise<void>;
   }) => void;
 }) {
   const [section, setSection] = useState<Section>('general');
@@ -283,37 +284,32 @@ export function SettingsPage({
       )}
 
       {section === 'models' && (
-        <div className="settings-body">
-          <SectionHeading title="模型" description="服务端可用模型与默认偏好" />
-          {state.models.length === 0 ? (
-            <EmptyState title="暂无模型信息" description="连接网关后自动读取可用模型" />
-          ) : (
+        <>
+          <ModelsManager store={store} embedded onNotify={onNotify} onConfirm={onConfirm} />
+          <div className="settings-body">
+            <SectionHeading title="对话默认偏好" description="新对话优先使用的模型名称" />
             <div className="list-group">
-              {state.models.map((model) => (
-                <ListRow
-                  key={model.name}
-                  label={model.name}
-                  description={model.default ? '服务端默认模型' : undefined}
-                  control={
-                    <button
-                      type="button"
-                      className={`btn-quiet ${settings.defaultModel === model.name ? 'is-selected' : ''}`}
-                      onClick={() => patch({ defaultModel: model.name })}
-                    >
-                      {settings.defaultModel === model.name ? '已选为偏好' : '设为偏好'}
-                    </button>
-                  }
-                />
-              ))}
+              <ListRow
+                label="首选模型"
+                description="偏好保存在配置表，实际可用性以服务端模型列表为准"
+                control={
+                  <select
+                    aria-label="对话默认偏好"
+                    value={settings.defaultModel}
+                    onChange={(event) => patch({ defaultModel: event.target.value })}
+                  >
+                    <option value="">跟随服务端默认</option>
+                    {state.models.map((model) => (
+                      <option key={model.name} value={model.name}>
+                        {model.name}
+                      </option>
+                    ))}
+                  </select>
+                }
+              />
             </div>
-          )}
-          {settings.defaultModel && (
-            <button type="button" className="btn-quiet" onClick={() => patch({ defaultModel: '' })}>
-              清除模型偏好
-            </button>
-          )}
-          <p className="hint-line">偏好应用于新对话，实际可用性以服务端为准。</p>
-        </div>
+          </div>
+        </>
       )}
 
       {section === 'keybinds' && (

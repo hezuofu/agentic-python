@@ -3,6 +3,7 @@ import {
   Bot,
   Brain,
   Clock,
+  Cpu,
   FolderOpen,
   Lock,
   MessageSquare,
@@ -38,6 +39,7 @@ export const navigation: NavItem[] = [
   { id: 'skills', label: '技能', icon: Puzzle },
   { id: 'connectors', label: '连接器', icon: Plug },
   { id: 'agents', label: '多智能体', icon: Bot },
+  { id: 'models', label: '模型', icon: Cpu },
 ];
 
 export function Sidebar({
@@ -371,16 +373,6 @@ export function Sidebar({
             <span>设置</span>
           </a>
         )}
-        <button
-          type="button"
-          className="side-lock"
-          aria-label="锁定工作区"
-          title="锁定工作区"
-          onClick={() => store.lock()}
-        >
-          <Lock aria-hidden="true" />
-          <span>锁定工作区</span>
-        </button>
       </div>
     </aside>
   );

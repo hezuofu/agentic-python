@@ -6,6 +6,7 @@ export const baseRoutes = [
   'skills',
   'connectors',
   'agents',
+  'models',
 ] as const;
 
 // Only settings remains as an overlay; every other former overlay had no
@@ -26,6 +27,7 @@ export const pageTitles: Record<Route, string> = {
   skills: '技能',
   connectors: '连接器',
   agents: '多智能体',
+  models: '模型管理',
   settings: '设置',
 };
 

@@ -13,12 +13,15 @@ from agentic.tenancy import TenantPrincipal
 from agentic.tracing.cost import TokenRates
 from api.auth import Authenticator
 from api.bootstrap import resolve_defaults
-from api.dependencies import principal_dependency
+from api.dependencies import operator_dependency, principal_dependency
 from api.errors import install_error_handlers
 from api.limits import ChatAdmissionMiddleware, ChatLimits
 from api.routers import approvals, chat, controls, tasks
 from api.routers.artifacts import artifact_router
 from api.routers.capabilities import capabilities_router
+from api.routers.config import config_router
+from api.routers.files import files_router
+from api.routers.models import models_router
 from api.routers.workspace import workspace_router
 from api.services.artifacts import ArtifactStore
 from api.services.capabilities import (
@@ -27,7 +30,10 @@ from api.services.capabilities import (
     MemoryBrowser,
     SkillBrowser,
 )
+from api.services.config import ConfigStore
+from api.services.models import ModelStore
 from api.services.runs import RunService
+from api.services.storage import StorageRegistry
 from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceStore
 
@@ -52,6 +58,10 @@ def create_app(
     direct_connector_tools: Iterable[str] = (),
     capability_namespace: str = "default",
     available_models: Iterable[str] | None = None,
+    config_store: ConfigStore | None = None,
+    model_store: ModelStore | None = None,
+    workspace_operator: tuple[str, str] | None = None,
+    storage_registry: StorageRegistry | None = None,
 ) -> FastAPI:
     """Wire the HTTP service. The runtime factory must create a fresh runtime per run."""
     if authenticate is None and tenant_runtime_factory is not None:
@@ -80,15 +90,28 @@ def create_app(
         raise ValueError("Capability agents require authentication")
     if capability_mcp is not None and authenticate is None:
         raise ValueError("Capability connectors require authentication")
+    if config_store is not None and authenticate is None:
+        raise ValueError("Config routes require authentication")
+    if model_store is not None and authenticate is None:
+        raise ValueError("Model routes require authentication")
+    if (config_store is not None or model_store is not None) and workspace_operator is None:
+        raise ValueError("Config and model management require an explicit workspace operator")
+    if model_store is not None:
+        model_store.seed_from_env()
     factory, limits, model_catalog = resolve_defaults(
         runtime_factory,
         use_default_runtime=tenant_runtime_factory is None,
         skill_catalog=skill_catalog,
         limits=limits,
         available_models=available_models,
+        model_factory=model_store.build_model if model_store is not None else None,
     )
+    catalog = model_store if model_store is not None else model_catalog
     service = RunService(
         factory=factory,
+        managed_models=(
+            model_store is not None and runtime_factory is None and tenant_runtime_factory is None
+        ),
         tenant_runtime_factory=tenant_runtime_factory,
         tenant_agent=tenant_agent,
         limits=limits,
@@ -98,7 +121,7 @@ def create_app(
         workspace_store=workspace_store,
         artifact_store=artifact_store,
         task_store=task_store,
-        model_catalog=model_catalog,
+        model_catalog=catalog,
     )
 
     @asynccontextmanager
@@ -128,7 +151,16 @@ def create_app(
     if workspace_store is not None:
         app.include_router(workspace_router(workspace_store, identity))
     if artifact_store is not None:
+        if storage_registry is not None:
+            artifact_store.use_registry(storage_registry)
         app.include_router(artifact_router(artifact_store, identity))
+        app.include_router(files_router(artifact_store, identity))
+    if workspace_operator is not None:
+        operator = operator_dependency(identity, workspace_operator)
+        if config_store is not None:
+            app.include_router(config_router(config_store, operator))
+        if model_store is not None:
+            app.include_router(models_router(model_store, operator))
 
     memory_browser = (
         MemoryBrowser(capability_memory_db, namespace=capability_namespace)
@@ -142,7 +174,7 @@ def create_app(
             capability_mcp, tenant_agent, direct_connector_tools, limits.run_timeout
         ),
         agents=AgentBrowser(capability_agents, tenant_agent),
-        models=model_catalog,
+        models=catalog,
         identity=identity,
     )
     if capability_router.routes:

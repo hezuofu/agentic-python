@@ -1,9 +1,12 @@
 import {
   Activity,
+  Copy,
+  ExternalLink,
   FileText,
   GitBranch,
   Image as ImageIcon,
   Inbox,
+  Plus,
   TerminalSquare,
   X,
 } from 'lucide-react';
@@ -14,6 +17,14 @@ import type { WorkspaceStore } from '../workspaceStore';
 
 type State = ReturnType<WorkspaceStore['snapshot']>;
 type DetailView = 'artifacts' | 'run' | 'versions' | 'logs';
+type ResultTab = { id: string; kind: DetailView | 'blank'; label: string };
+
+const defaultTabs: ResultTab[] = [
+  { id: 'artifacts', kind: 'artifacts', label: '产物' },
+  { id: 'run', kind: 'run', label: '运行' },
+  { id: 'versions', kind: 'versions', label: '版本' },
+  { id: 'logs', kind: 'logs', label: '日志' },
+];
 
 const metricLabels: Record<string, string> = {
   input_tokens: '输入 tokens',
@@ -133,6 +144,7 @@ function ArtifactList({
             <button
               type="button"
               className="artifact-row"
+              title={item.uri ?? undefined}
               aria-current={activeId === item.id ? 'true' : undefined}
               onClick={() => onSelect(item.id)}
             >
@@ -176,15 +188,25 @@ export function Inspector({
   store,
   artifactPage = false,
   onClose,
+  focusArtifact,
 }: {
   state: State;
   store: WorkspaceStore;
   artifactPage?: boolean;
   onClose?: () => void;
+  focusArtifact?: { id: string; seq: number };
 }) {
   const [artifactId, selectArtifact] = useState<string>();
   const [turn, selectTurn] = useState<number>();
-  const [view, selectView] = useState<DetailView>('run');
+  const [tabs, setTabs] = useState<ResultTab[]>(defaultTabs);
+  const [activeTab, setActiveTab] = useState('run');
+  const view = tabs.find((tab) => tab.id === activeTab)?.kind ?? 'run';
+
+  useEffect(() => {
+    if (!focusArtifact) return;
+    setActiveTab('artifacts');
+    selectArtifact(focusArtifact.id);
+  }, [focusArtifact]);
   const artifact = state.artifacts.find(({ id }) => id === artifactId) ?? state.artifacts[0];
   const selectedTurn = state.steps.some((step) => step.turn === turn) ? turn : state.steps[0]?.turn;
 
@@ -195,12 +217,36 @@ export function Inspector({
     if (title) void store.action(() => store.branch(title, stepTo));
   };
 
-  const tabs: { id: DetailView; label: string; icon: typeof FileText }[] = [
-    { id: 'artifacts', label: '产物', icon: FileText },
-    { id: 'run', label: '运行', icon: Activity },
-    { id: 'versions', label: '版本', icon: GitBranch },
-    { id: 'logs', label: '日志', icon: TerminalSquare },
-  ];
+  const tabIcons: Record<DetailView | 'blank', typeof FileText> = {
+    artifacts: FileText,
+    run: Activity,
+    versions: GitBranch,
+    logs: TerminalSquare,
+    blank: Inbox,
+  };
+
+  const addTab = () => {
+    const id = `blank-${Date.now()}`;
+    setTabs((current) => [...current, { id, kind: 'blank', label: '新标签页' }]);
+    setActiveTab(id);
+  };
+
+  const closeTab = (id: string) => {
+    setTabs((current) => {
+      if (current.length <= 1) return current;
+      const next = current.filter((tab) => tab.id !== id);
+      if (activeTab === id) setActiveTab(next[next.length - 1].id);
+      return next;
+    });
+  };
+
+  const copyPath = async (name: string) => {
+    try {
+      await navigator.clipboard.writeText(name);
+    } catch {
+      // Clipboard may be unavailable in non-secure contexts.
+    }
+  };
 
   if (artifactPage) {
     return (
@@ -254,12 +300,50 @@ export function Inspector({
         }
       }}
     >
-      <header className="inspector-head">
-        <h2>运行详情</h2>
+      <div className="result-tabs" role="group" aria-label="结果页签">
+        {tabs.map((tab) => {
+          const Icon = tabIcons[tab.kind];
+          return (
+            <span
+              key={tab.id}
+              className={`result-tab-wrap${activeTab === tab.id ? ' active' : ''}`}
+            >
+              <button
+                type="button"
+                className="result-tab"
+                aria-pressed={activeTab === tab.id}
+                onClick={() => setActiveTab(tab.id)}
+              >
+                <Icon aria-hidden="true" />
+                <span>{tab.label}</span>
+              </button>
+              {tab.id.startsWith('blank-') && (
+                <button
+                  type="button"
+                  className="result-tab-close"
+                  aria-label={`关闭${tab.label}`}
+                  title="关闭标签页"
+                  onClick={() => closeTab(tab.id)}
+                >
+                  <X />
+                </button>
+              )}
+            </span>
+          );
+        })}
+        <button
+          type="button"
+          className="result-tab-add"
+          aria-label="新建标签页"
+          title="新建标签页"
+          onClick={addTab}
+        >
+          <Plus />
+        </button>
         {onClose && (
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn result-collapse"
             aria-label="关闭运行详情"
             title="关闭运行详情"
             onClick={onClose}
@@ -267,17 +351,71 @@ export function Inspector({
             <X />
           </button>
         )}
-      </header>
-      <div className="inspector-views" role="group" aria-label="详情分类">
-        {tabs.map(({ id, label, icon: Icon }) => (
-          <button key={id} type="button" aria-pressed={view === id} onClick={() => selectView(id)}>
-            <Icon aria-hidden="true" />
-            <span>{label}</span>
-          </button>
-        ))}
+      </div>
+
+      <div className="result-toolbar">
+        <span
+          className="result-file-name"
+          title={view === 'artifacts' ? artifact?.name : undefined}
+        >
+          {view === 'artifacts'
+            ? (artifact?.name ?? '产物')
+            : view === 'run'
+              ? '运行概览'
+              : view === 'versions'
+                ? '检查点'
+                : view === 'logs'
+                  ? '运行日志'
+                  : '新标签页'}
+        </span>
+        {view === 'artifacts' && artifact && (
+          <>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="复制文件名"
+              title="复制文件名"
+              onClick={() => void copyPath(artifact.name)}
+            >
+              <Copy />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="查看所有产物"
+              title="查看所有产物"
+              onClick={() => {
+                window.location.hash = '#/artifacts';
+              }}
+            >
+              <ExternalLink />
+            </button>
+          </>
+        )}
       </div>
 
       <div className="inspector-body">
+        {view === 'blank' && (
+          <div className="result-blank">
+            <Inbox aria-hidden="true" />
+            <h3>新建标签页</h3>
+            <p>在这里对照查看当前任务的产物、运行情况与检查点</p>
+            <div className="result-blank-actions">
+              <button type="button" onClick={() => setActiveTab('run')}>
+                运行概览
+              </button>
+              <button type="button" onClick={() => setActiveTab('artifacts')}>
+                产物预览
+              </button>
+              <button type="button" onClick={() => setActiveTab('versions')}>
+                检查点
+              </button>
+              <button type="button" onClick={() => setActiveTab('logs')}>
+                运行日志
+              </button>
+            </div>
+          </div>
+        )}
         {view === 'artifacts' && (
           <section className="panel">
             <h2>产物</h2>
