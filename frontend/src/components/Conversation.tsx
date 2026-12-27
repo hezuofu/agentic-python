@@ -1003,6 +1003,9 @@ export function Conversation({
     return (
       <section className="conversation home" aria-label="对话">
         <div className="home-inner">
+          <div className="home-brand" aria-hidden="true">
+            AGENTIC
+          </div>
           <h2 className="home-title">今天，想聊点什么？</h2>
           {composer}
           <div className="suggestions">

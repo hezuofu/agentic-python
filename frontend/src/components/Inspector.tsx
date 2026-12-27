@@ -1,10 +1,19 @@
-import { FileText, GitBranch, Image as ImageIcon, Inbox, X } from 'lucide-react';
+import {
+  Activity,
+  FileText,
+  GitBranch,
+  Image as ImageIcon,
+  Inbox,
+  TerminalSquare,
+  X,
+} from 'lucide-react';
 import { Fragment, useEffect, useState } from 'react';
 import type { Artifact, Result } from '../contracts';
+import { display } from '../workspaceStore';
 import type { WorkspaceStore } from '../workspaceStore';
 
 type State = ReturnType<WorkspaceStore['snapshot']>;
-type DetailView = 'artifacts' | 'usage' | 'versions';
+type DetailView = 'artifacts' | 'run' | 'versions' | 'logs';
 
 const metricLabels: Record<string, string> = {
   input_tokens: '输入 tokens',
@@ -138,6 +147,30 @@ function ArtifactList({
   );
 }
 
+function TraceLog({ state }: { state: State }) {
+  const lines = [
+    ...(state.run?.trace ?? []).map((step) => `[${step.state}] ${step.kind}: ${step.label}`),
+    ...state.steps.map((step) => `[step ${step.turn}] ${step.agent}`),
+    ...(state.run?.result ? ['[result]', display(state.run.result.output)] : []),
+    ...(state.run?.status ? `[status] ${state.run.status}` : []),
+  ];
+  if (!lines.length)
+    return (
+      <div className="empty-state">
+        <TerminalSquare aria-hidden="true" />
+        <h3>等待运行事件</h3>
+        <p>运行开始后，工具调用与智能体切换会显示在这里</p>
+      </div>
+    );
+  return (
+    <pre className="terminal-lines">
+      {lines.map((line, index) => (
+        <div key={index}>{line}</div>
+      ))}
+    </pre>
+  );
+}
+
 export function Inspector({
   state,
   store,
@@ -151,7 +184,7 @@ export function Inspector({
 }) {
   const [artifactId, selectArtifact] = useState<string>();
   const [turn, selectTurn] = useState<number>();
-  const [view, selectView] = useState<DetailView>('usage');
+  const [view, selectView] = useState<DetailView>('run');
   const artifact = state.artifacts.find(({ id }) => id === artifactId) ?? state.artifacts[0];
   const selectedTurn = state.steps.some((step) => step.turn === turn) ? turn : state.steps[0]?.turn;
 
@@ -161,6 +194,13 @@ export function Inspector({
       ?.trim();
     if (title) void store.action(() => store.branch(title, stepTo));
   };
+
+  const tabs: { id: DetailView; label: string; icon: typeof FileText }[] = [
+    { id: 'artifacts', label: '产物', icon: FileText },
+    { id: 'run', label: '运行', icon: Activity },
+    { id: 'versions', label: '版本', icon: GitBranch },
+    { id: 'logs', label: '日志', icon: TerminalSquare },
+  ];
 
   if (artifactPage) {
     return (
@@ -228,91 +268,114 @@ export function Inspector({
           </button>
         )}
       </header>
-      {onClose && (
-        <div className="inspector-views" role="group" aria-label="详情分类">
-          <button
-            type="button"
-            aria-pressed={view === 'artifacts'}
-            onClick={() => selectView('artifacts')}
-          >
-            产物
+      <div className="inspector-views" role="group" aria-label="详情分类">
+        {tabs.map(({ id, label, icon: Icon }) => (
+          <button key={id} type="button" aria-pressed={view === id} onClick={() => selectView(id)}>
+            <Icon aria-hidden="true" />
+            <span>{label}</span>
           </button>
-          <button type="button" aria-pressed={view === 'usage'} onClick={() => selectView('usage')}>
-            运行
-          </button>
-          {state.history && (
-            <button
-              type="button"
-              aria-pressed={view === 'versions'}
-              onClick={() => selectView('versions')}
-            >
-              版本
-            </button>
-          )}
-        </div>
-      )}
-      {(!onClose || view === 'usage') && <Metrics result={state.run?.result} />}
-      {(!onClose || view === 'artifacts') && (
-        <section className="panel">
-          <h2>产物</h2>
-          <ArtifactList state={state} activeId={artifact?.id} onSelect={selectArtifact} />
-          {artifact && (
-            <div className="preview">
-              <Preview key={artifact.id} artifact={artifact} store={store} />
-            </div>
-          )}
-        </section>
-      )}
-      {state.history && (!onClose || view === 'versions') && (
-        <section className="panel">
-          <h2>检查点</h2>
-          <label htmlFor="versions">版本</label>
-          <select
-            id="versions"
-            value={state.version}
-            disabled={state.busy}
-            onChange={(event) =>
-              void store.action(() => store.inspectVersion(Number(event.target.value), true))
-            }
-          >
-            {state.versions.map(({ version }) => (
-              <option key={version} value={version}>
-                版本 {version}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="ghost-btn block"
-            disabled={state.busy || state.version === undefined}
-            onClick={() => branch()}
-          >
-            <GitBranch /> 分支此版本
-          </button>
-          <label htmlFor="steps">运行检查点</label>
-          <select
-            id="steps"
-            value={selectedTurn ?? ''}
-            disabled={state.busy || !state.steps.length}
-            onChange={(event) => selectTurn(Number(event.target.value))}
-          >
-            {!state.steps.length && <option value="">暂无检查点</option>}
-            {state.steps.map(({ turn: value, agent }) => (
-              <option key={value} value={value}>
-                第 {value} 轮 · {agent}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="ghost-btn block"
-            disabled={state.busy || selectedTurn === undefined}
-            onClick={() => branch(selectedTurn)}
-          >
-            <GitBranch /> 从检查点分支并继续
-          </button>
-        </section>
-      )}
+        ))}
+      </div>
+
+      <div className="inspector-body">
+        {view === 'artifacts' && (
+          <section className="panel">
+            <h2>产物</h2>
+            <ArtifactList state={state} activeId={artifact?.id} onSelect={selectArtifact} />
+            {artifact && (
+              <div className="preview">
+                <Preview key={artifact.id} artifact={artifact} store={store} />
+              </div>
+            )}
+          </section>
+        )}
+
+        {view === 'run' && (
+          <>
+            <Metrics result={state.run?.result} />
+            <section className="panel">
+              <h2>运行轨迹</h2>
+              {state.run?.trace && state.run.trace.length > 0 ? (
+                <ul className="trace-list">
+                  {state.run.trace.map((step, index) => (
+                    <li key={index} data-state={step.state}>
+                      <span className="trace-state">{step.state === 'done' ? '✓' : '…'}</span>
+                      <span className="trace-kind">{step.kind}</span>
+                      <span className="trace-label">{step.label}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="muted small">暂无运行轨迹</p>
+              )}
+            </section>
+          </>
+        )}
+
+        {view === 'versions' && (
+          <section className="panel">
+            <h2>检查点</h2>
+            {state.history ? (
+              <>
+                <label htmlFor="versions">版本</label>
+                <select
+                  id="versions"
+                  value={state.version}
+                  disabled={state.busy}
+                  onChange={(event) =>
+                    void store.action(() => store.inspectVersion(Number(event.target.value), true))
+                  }
+                >
+                  {state.versions.map(({ version }) => (
+                    <option key={version} value={version}>
+                      版本 {version}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="ghost-btn block"
+                  disabled={state.busy || state.version === undefined}
+                  onClick={() => branch()}
+                >
+                  <GitBranch /> 分支此版本
+                </button>
+                <label htmlFor="steps">运行检查点</label>
+                <select
+                  id="steps"
+                  value={selectedTurn ?? ''}
+                  disabled={state.busy || !state.steps.length}
+                  onChange={(event) => selectTurn(Number(event.target.value))}
+                >
+                  {!state.steps.length && <option value="">暂无检查点</option>}
+                  {state.steps.map(({ turn: value, agent }) => (
+                    <option key={value} value={value}>
+                      第 {value} 轮 · {agent}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="ghost-btn block"
+                  disabled={state.busy || selectedTurn === undefined}
+                  onClick={() => branch(selectedTurn)}
+                >
+                  <GitBranch /> 从检查点分支并继续
+                </button>
+              </>
+            ) : (
+              <p className="muted small">开始对话后可使用检查点与分支</p>
+            )}
+          </section>
+        )}
+
+        {view === 'logs' && (
+          <section className="panel">
+            <h2>运行日志</h2>
+            <TraceLog state={state} />
+          </section>
+        )}
+      </div>
     </aside>
   );
 }

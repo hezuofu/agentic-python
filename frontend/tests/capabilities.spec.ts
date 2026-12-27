@@ -3,13 +3,9 @@ import { expect, test, type Page } from '@playwright/test';
 async function unlock(page: Page) {
   await page.goto('/');
   const nav = page.getByRole('navigation', { name: '功能导航' });
-  if (!(await page.evaluate(() => Boolean(localStorage.getItem('agentic.token'))))) {
-    await page.getByRole('button', { name: '连接', exact: true }).click();
-    const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('访问令牌').fill('workspace-test-token');
-    await dialog.getByRole('button', { name: '连接', exact: true }).click();
-  }
+  // The preview server auto-connects with a demo token on load; just wait for it.
   await expect(nav).toBeVisible();
+  await expect(page.getByRole('dialog')).toBeHidden();
 }
 
 test('browses the four capability screens', async ({ page }) => {

@@ -2,14 +2,9 @@ import { expect, test, type Page } from '@playwright/test';
 
 async function unlock(page: Page) {
   const nav = page.getByRole('navigation', { name: '功能导航' });
-  const dialog = page.getByRole('dialog');
-  if (!(await page.evaluate(() => Boolean(localStorage.getItem('agentic.token'))))) {
-    if (!(await dialog.isVisible()))
-      await page.getByRole('button', { name: '连接', exact: true }).click();
-    await dialog.getByLabel('访问令牌').fill('workspace-test-token');
-    await dialog.getByRole('button', { name: '连接', exact: true }).click();
-  }
+  // The preview server auto-connects with a demo token on load; just wait for it.
   await expect(nav).toBeVisible();
+  await expect(page.getByRole('dialog')).toBeHidden();
 }
 
 async function createProject(page: Page, title: string) {
@@ -157,10 +152,6 @@ test('edits and executes a plan, previews its output, and continues from a check
   page,
 }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: '连接', exact: true }).click();
-  await page.getByLabel('访问令牌').fill('incorrect');
-  await page.getByRole('dialog').getByRole('button', { name: '连接', exact: true }).click();
-  await expect(page.getByRole('dialog').getByRole('status')).toHaveText('unauthorized');
   await unlock(page);
   await createProject(page, 'Plan');
 
@@ -172,6 +163,8 @@ test('edits and executes a plan, previews its output, and continues from a check
   await expect(page.getByRole('status')).toContainText('已完成');
   const inspector = page.getByRole('complementary', { name: '运行详情' });
   const details = page.getByRole('button', { name: '详情', exact: true });
+  await expect(inspector).toBeVisible();
+  await details.click();
   await expect(inspector).toHaveCount(0);
   await details.click();
   await expect(page.getByText('输入 tokens', { exact: true })).toBeVisible();
@@ -249,11 +242,10 @@ test('opens and cancels a paused background task', async ({ page }) => {
 
 test('starts a chat from the first message and retains it in history', async ({ page }) => {
   await page.goto('/');
+  await unlock(page);
   await expect(page.getByRole('heading', { name: '今天，想聊点什么？' })).toBeVisible();
   await page.getByLabel('消息', { exact: true }).fill('First chat from home');
   await page.getByLabel('消息', { exact: true }).press('Enter');
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await unlock(page);
   await expect(
     page
       .getByRole('region', { name: '对话' })
@@ -261,7 +253,7 @@ test('starts a chat from the first message and retains it in history', async ({ 
   ).toBeVisible();
   await page.getByRole('button', { name: '新对话', exact: true }).click();
   await expect(page.getByRole('heading', { name: '今天，想聊点什么？' })).toBeVisible();
-  await expect(page.getByRole('complementary', { name: '运行详情' })).toHaveCount(0);
+  await expect(page.getByRole('complementary', { name: '运行详情' })).toBeVisible();
   await page.getByRole('button', { name: 'First chat from home', exact: true }).click();
   await expect(
     page
@@ -318,7 +310,7 @@ test('composer chooses model, permission, workdir, attachment and exposes voice 
   await expect(page.locator('.msg-attachment summary')).toContainText('notes.txt');
 });
 
-test('remembers the connection across reloads and lock clears it', async ({ page }) => {
+test('stays locked after reload until manually connected', async ({ page, request }) => {
   await page.goto('/');
   await unlock(page);
   await page.reload();
@@ -326,9 +318,54 @@ test('remembers the connection across reloads and lock clears it', async ({ page
   await expect(page.getByRole('dialog')).toBeHidden();
   await page.getByRole('link', { name: '记忆', exact: true }).click();
   await expect(page).toHaveURL(/#\/memory$/);
-  await page.getByRole('banner').getByRole('button', { name: '锁定工作区' }).click();
-  await expect(page.getByRole('button', { name: '连接', exact: true })).toBeVisible();
-  await expect(page.getByRole('navigation', { name: '功能导航' })).toHaveCount(0);
+  const attempted = new Set<string>();
+  page.on('request', (item) => {
+    const path = new URL(item.url()).pathname;
+    if (path.startsWith('/v1/')) attempted.add(path);
+  });
+  await Promise.all([
+    page.waitForEvent('load'),
+    page.getByRole('banner').getByRole('button', { name: '锁定工作区' }).click(),
+  ]);
+  await page.reload({ waitUntil: 'networkidle' });
+  await expect(page.locator('.side-connect-cta')).toBeVisible();
+  expect(attempted.has('/v1/local-session')).toBe(false);
+  expect(await page.evaluate(() => localStorage.getItem('agentic.token') === null)).toBe(true);
+
+  await page.locator('.side-connect-cta').click();
+  const form = page.getByRole('dialog');
+  await form.getByLabel('访问令牌').fill('incorrect');
+  await form.getByRole('button', { name: '连接', exact: true }).click();
+  await expect(form.getByRole('status')).toHaveText('unauthorized');
+  const response = await request.get('/v1/local-session');
+  await form.getByLabel('访问令牌').fill((await response.json()).token as string);
+  await form.getByRole('button', { name: '连接', exact: true }).click();
+  await expect(form).toBeHidden();
+  await expect(page.getByRole('banner').getByRole('button', { name: '锁定工作区' })).toBeVisible();
+});
+
+test('keeps the delete confirmation open on failure and allows retry', async ({ page }) => {
+  const title = 'Delete failure regression';
+  await page.goto('/');
+  await page.getByLabel('消息', { exact: true }).fill(title);
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(page.getByText(`echo: ${title}`, { exact: true })).toBeVisible();
+  let rejected = false;
+  await page.route(
+    (url) => url.pathname.startsWith('/v1/sessions/'),
+    async (route) => {
+      if (route.request().method() !== 'DELETE' || rejected) return route.continue();
+      rejected = true;
+      await route.fulfill({ status: 503, json: { code: 'delete_failed' } });
+    },
+  );
+  await page.getByRole('button', { name: `删除对话 ${title}` }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: '删除', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('delete failed');
+  await dialog.getByRole('button', { name: '删除', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('button', { name: title, exact: true })).toHaveCount(0);
 });
 
 test('keeps icon navigation usable with the desktop sidebar collapsed', async ({ page }) => {
@@ -425,7 +462,6 @@ test('keeps wide Markdown inside the conversation on desktop and mobile', async 
   await page.getByRole('button', { name: '发送', exact: true }).click();
   const reply = page.locator('.msg.assistant:not(.live)');
   await expect(reply.getByRole('heading', { name: 'Sample reply' })).toBeVisible();
-  await page.getByRole('button', { name: '详情', exact: true }).click();
   await expect(page.getByRole('complementary', { name: '运行详情' })).toBeVisible();
   const table = reply.getByRole('region', { name: '回复表格' });
   const code = reply.locator('pre');

@@ -1,4 +1,5 @@
 import { ApiError, WorkspaceApi } from './api';
+import type { ApprovalMode } from './preferences';
 import type {
   AgentInfo,
   AgentTaskSpec,
@@ -23,6 +24,7 @@ import type {
 } from './contracts';
 
 type Draft = { input: string; sessionId: string; steps: string[] };
+type ChatDefaults = { models: (string | undefined)[]; approvalMode: ApprovalMode; workdir: string };
 export type TraceStep = {
   kind: 'tool' | 'agent';
   label: string;
@@ -46,7 +48,7 @@ type State = {
   notice: string;
   projects: Project[];
   projectId?: string;
-  sessions: Project[];
+  sessions: Session[];
   history?: History;
   versions: Version[];
   version?: number;
@@ -110,6 +112,10 @@ export class WorkspaceStore {
 
   snapshot = () => this.state;
 
+  get client(): WorkspaceApi {
+    return this.api;
+  }
+
   composerDraft(key: string) {
     return this.composerDrafts.get(key) ?? '';
   }
@@ -157,10 +163,8 @@ export class WorkspaceStore {
     this.set({ projects });
     const preferred = projects.find(({ id }) => id === sessionStorage.getItem('agentic.project'));
     await this.openProject(preferred?.id ?? projects[0]?.id, restoreChat);
-    this.set({
-      workdir: localStorage.getItem('agentic.workdir') ?? '',
-    });
     await this.loadModels();
+    if (!this.state.history) this.applyChatDefaults();
     await this.refreshTasks();
     this.set({ ready: true });
     localStorage.setItem('agentic.token', token);
@@ -226,6 +230,7 @@ export class WorkspaceStore {
     this.resetSelection();
     this.set({
       projectId: project_id,
+      autoApprove: false,
       sessions,
       history,
       versions,
@@ -265,7 +270,7 @@ export class WorkspaceStore {
     if (!id) return;
     const session = await this.api.createSession(id, title);
     this.set({ sessions: await this.api.sessions(id) });
-    await this.openSession(session.id);
+    await this.openSession(session.id, true);
   }
 
   async sendMessage(text: string, mode: 'execute' | 'plan_only' | 'background') {
@@ -285,16 +290,21 @@ export class WorkspaceStore {
     else await this.execute({ ...request, mode });
   }
 
-  async deleteSession() {
-    const { projectId, history } = this.state;
-    if (!history) return;
-    await this.api.deleteSession(history.id);
-    sessionStorage.removeItem(storageKey(history.id));
-    await this.openProject(projectId);
+  async deleteSession(id: string) {
+    await this.api.deleteSession(id);
+    sessionStorage.removeItem(storageKey(id));
+    const { history, sessions } = this.state;
+    const remaining = sessions.filter((session) => session.id !== id);
+    this.set({ sessions: remaining });
+    if (history?.id === id) {
+      sessionStorage.removeItem('agentic.session');
+      this.startNewChat();
+    }
   }
 
-  async openSession(id?: string) {
+  async openSession(id?: string, preserveApproval = false) {
     this.resetSelection();
+    if (id && !preserveApproval) this.set({ autoApprove: false });
     if (!id) return;
     const epoch = this.epoch;
     await this.refreshSession(id);
@@ -363,6 +373,11 @@ export class WorkspaceStore {
     await this.execute({ mode: 'execute', input, session_id: branch.id });
   }
 
+  async refreshSessions() {
+    const id = this.state.projectId;
+    if (id) this.set({ sessions: await this.api.sessions(id) });
+  }
+
   async refreshTasks() {
     const request = ++this.taskRefresh;
     const tasks = await this.api.tasks();
@@ -403,12 +418,37 @@ export class WorkspaceStore {
 
   async loadModels() {
     const models = await this.api.models().catch(() => []);
-    const saved = localStorage.getItem('agentic.model');
-    const model =
-      models.find((item) => item.name === saved)?.name ??
+    this.set({ models, model: this.defaultModel(models), workdir: this.chatDefaults.workdir });
+  }
+
+  private chatDefaults: ChatDefaults = { models: [], approvalMode: 'ask', workdir: '' };
+
+  private defaultModel(models = this.state.models) {
+    return (
+      [...this.chatDefaults.models, localStorage.getItem('agentic.model')].find(
+        (name): name is string => models.some((item) => item.name === name),
+      ) ??
       models.find((item) => item.default)?.name ??
-      models[0]?.name;
-    this.set({ models, model });
+      models[0]?.name
+    );
+  }
+
+  configureChatDefaults(defaults: ChatDefaults) {
+    this.chatDefaults = { ...defaults, workdir: defaults.workdir.trim() };
+    if (this.state.ready && !this.state.history && !this.state.run) this.applyChatDefaults();
+  }
+
+  private applyChatDefaults() {
+    this.set({
+      model: this.defaultModel(),
+      workdir: this.chatDefaults.workdir,
+      autoApprove: this.chatDefaults.approvalMode === 'auto',
+    });
+  }
+
+  startNewChat() {
+    this.resetSelection();
+    this.applyChatDefaults();
   }
 
   selectModel(name: string) {
@@ -422,10 +462,7 @@ export class WorkspaceStore {
   }
 
   setWorkdir(path: string) {
-    const workdir = path.trim();
-    if (workdir) localStorage.setItem('agentic.workdir', workdir);
-    else localStorage.removeItem('agentic.workdir');
-    this.set({ workdir });
+    this.set({ workdir: path.trim() });
   }
 
   async loadAgents() {

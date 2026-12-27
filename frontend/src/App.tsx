@@ -1,36 +1,19 @@
-import { Lock, MessageSquare, PanelRight } from 'lucide-react';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ChevronDown, FlipHorizontal2, Lock, MessageSquare, PanelRight, Plus } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { localSessionToken } from './api';
 import { AgentsPage, ConnectorsPage, MemoryPage, SkillsPage } from './components/Capabilities';
+import { CommandPalette } from './components/CommandPalette';
+import { ConfirmDialog, type ConfirmRequest } from './components/ConfirmDialog';
 import { Conversation } from './components/Conversation';
 import { Inspector } from './components/Inspector';
-import { Sidebar, type Route } from './components/Sidebar';
+import { Sidebar } from './components/Sidebar';
+import { StatusBar } from './components/StatusBar';
 import { TaskPage } from './components/TaskPage';
+import { Toasts, type ToastItem } from './components/Toast';
+import { SettingsPage } from './components/pages/SettingsPage';
+import { applyTheme, makeId, usePreferences } from './preferences';
+import { currentRoute, isOverlayRoute, pageTitles, type Route } from './routes';
 import { WorkspaceStore } from './workspaceStore';
-
-const routes: Route[] = [
-  'sessions',
-  'tasks',
-  'artifacts',
-  'memory',
-  'skills',
-  'connectors',
-  'agents',
-];
-const pageTitles: Record<Route, string> = {
-  sessions: '对话',
-  tasks: '后台任务',
-  artifacts: '产物',
-  memory: '记忆',
-  skills: '技能',
-  connectors: '连接器',
-  agents: '多智能体',
-};
-
-function currentRoute(): Route {
-  const hash = location.hash.slice(2);
-  return routes.includes(hash as Route) ? (hash as Route) : 'sessions';
-}
 
 const sidebarBreakpoint = window.matchMedia('(max-width: 1024px)');
 const narrowSidebar = () => sidebarBreakpoint.matches;
@@ -42,23 +25,58 @@ function subscribeSidebar(listener: () => void) {
 export function App() {
   const [store] = useState(() => new WorkspaceStore());
   const state = useSyncExternalStore(store.subscribe, store.snapshot);
+  const [prefs, updatePrefs] = usePreferences();
   const [token, setToken] = useState('');
   const [route, setRoute] = useState<Route>(currentRoute);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopCollapsed, setDesktopCollapsed] = useState(false);
+  const [flipped, setFlipped] = useState(false);
+  const [titleMenuOpen, setTitleMenuOpen] = useState(false);
   const narrow = useSyncExternalStore(subscribeSidebar, narrowSidebar);
   const collapsed = narrow ? !sidebarOpen : desktopCollapsed;
   const drawerOpen = narrow && sidebarOpen && state.ready;
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(() => !narrowSidebar());
   const detailsButton = useRef<HTMLButtonElement>(null);
   const [authOpen, setAuthOpen] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [chatKey, setChatKey] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
   const autoConnect = useRef(false);
+  const baseRoute = useRef<Route>('sessions');
   const pending = useRef<{ text: string; mode: 'execute' | 'plan_only' | 'background' }>(undefined);
   const awaiting = state.tasks.filter(({ status }) => status === 'paused').length;
-  const thread = Boolean(state.history || state.run);
-  const showDetails = detailsOpen && state.ready && route === 'sessions' && thread;
+  const showDetails = detailsOpen && state.ready && route === 'sessions';
+  const { defaultModel, approvalMode, workdir } = prefs.settings;
+  const profileModel = prefs.profiles.find((profile) => profile.isDefault)?.model;
+
+  const notify = useCallback(
+    (message: string, tone: ToastItem['tone'] = 'info') => {
+      if (!prefs.settings.notifications && tone === 'info') return;
+      setToasts((current) => [...current.slice(-3), { id: makeId('toast'), message, tone }]);
+    },
+    [prefs.settings.notifications],
+  );
+
+  useEffect(() => applyTheme(prefs.theme), [prefs.theme]);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty('--ui-scale', String(prefs.settings.uiScale / 100));
+    document.documentElement.style.setProperty(
+      '--chat-text-scale',
+      String(prefs.settings.chatTextSize / 100),
+    );
+  }, [prefs.settings.uiScale, prefs.settings.chatTextSize]);
+
+  useEffect(() => {
+    document.documentElement.dataset.glass = prefs.settings.glass;
+    document.documentElement.dataset.windowLayout = prefs.settings.windowLayout;
+  }, [prefs.settings.glass, prefs.settings.windowLayout]);
+
+  useEffect(() => {
+    store.configureChatDefaults({ models: [defaultModel, profileModel], approvalMode, workdir });
+  }, [store, defaultModel, profileModel, approvalMode, workdir]);
 
   useEffect(() => {
     if (autoConnect.current) return;
@@ -68,18 +86,22 @@ export function App() {
       const saved = localStorage.getItem('agentic.token')?.trim();
       const first = saved || (await localSessionToken());
       if (!first) return;
-      let ok = await store.action(() => store.unlock(first, Boolean(location.hash)));
+      const ok = await store.action(() => store.unlock(first, Boolean(location.hash)));
       if (!ok && saved) {
         localStorage.removeItem('agentic.token');
         const fallback = await localSessionToken();
-        if (fallback) ok = await store.action(() => store.unlock(fallback, Boolean(location.hash)));
+        if (fallback && fallback !== first) {
+          await store.action(() => store.unlock(fallback, Boolean(location.hash)));
+        }
       }
     })();
   }, [store]);
 
   useEffect(() => {
     const sync = () => {
-      setRoute(currentRoute());
+      const next = currentRoute();
+      setRoute(next);
+      if (!isOverlayRoute(next)) baseRoute.current = next;
       setSidebarOpen(false);
     };
     window.addEventListener('hashchange', sync);
@@ -98,28 +120,107 @@ export function App() {
     else if (!authOpen && node?.open) node.close();
   }, [authOpen]);
 
+  const showChat = useCallback(() => {
+    setRoute('sessions');
+    baseRoute.current = 'sessions';
+    setSidebarOpen(false);
+    if (location.hash !== '#/sessions') history.replaceState(null, '', '#/sessions');
+  }, []);
+
+  const newChat = useCallback(() => {
+    if (!store.snapshot().ready || store.snapshot().busy) return;
+    store.startNewChat();
+    setChatKey((key) => key + 1);
+    showChat();
+    setCommandOpen(false);
+  }, [store, showChat]);
+
+  const navigate = useCallback((target: Route) => {
+    setRoute(target);
+    if (!isOverlayRoute(target)) baseRoute.current = target;
+    setSidebarOpen(false);
+    setTitleMenuOpen(false);
+    location.hash = `/${target}`;
+  }, []);
+
+  const closeOverlay = useCallback(() => {
+    const back = baseRoute.current;
+    setRoute(back);
+    history.replaceState(null, '', `#/${back}`);
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    updatePrefs((current) => ({ ...current, theme: current.theme === 'dark' ? 'light' : 'dark' }));
+  }, [updatePrefs]);
+
+  const togglePin = useCallback(
+    (id: string) => {
+      updatePrefs((current) => ({
+        ...current,
+        pins: current.pins.includes(id)
+          ? current.pins.filter((item) => item !== id)
+          : [...current.pins, id],
+      }));
+    },
+    [updatePrefs],
+  );
+
+  const openSession = useCallback(
+    (id: string) => {
+      void store
+        .action(() => store.openSession(id))
+        .then((opened) => {
+          if (opened) showChat();
+        });
+    },
+    [store, showChat],
+  );
+
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      if (event.key === 'Escape') {
+        if (commandOpen) return;
+        if (confirmRequest) return;
+        if (isOverlayRoute(route)) {
+          event.preventDefault();
+          closeOverlay();
+        }
+        return;
+      }
+      if (confirmRequest || !(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === 'k' && !event.shiftKey) {
         event.preventDefault();
-        if (store.snapshot().ready) newChat();
+        if (store.snapshot().ready) setCommandOpen((open) => !open);
+      } else if (key === 'n' && event.shiftKey) {
+        event.preventDefault();
+        newChat();
+      } else if (key === ',' && !event.shiftKey) {
+        event.preventDefault();
+        navigate('settings');
+      } else if (key === 'j' && !event.shiftKey) {
+        event.preventDefault();
+        if (state.history) setDetailsOpen((open) => !open);
+      } else if (key === 'd' && event.shiftKey) {
+        event.preventDefault();
+        toggleTheme();
       }
     };
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  });
+  }, [
+    commandOpen,
+    confirmRequest,
+    route,
+    closeOverlay,
+    updatePrefs,
+    store,
+    newChat,
+    navigate,
+    state.history,
+    toggleTheme,
+  ]);
 
-  const showChat = () => {
-    setRoute('sessions');
-    setSidebarOpen(false);
-    if (location.hash !== '#/sessions') history.replaceState(null, '', '#/sessions');
-  };
-  const newChat = () => {
-    if (!store.snapshot().ready) return;
-    void store.openSession();
-    setChatKey((key) => key + 1);
-    showChat();
-  };
   const send = async (text: string, mode: 'execute' | 'plan_only' | 'background') => {
     if (!store.snapshot().ready) {
       pending.current = { text, mode };
@@ -137,32 +238,55 @@ export function App() {
     });
   };
 
+  const overlayProps = {
+    prefs,
+    update: updatePrefs,
+    store,
+    onClose: closeOverlay,
+    onNotify: notify,
+    onConfirm: setConfirmRequest,
+  };
+
+  const renderOverlay = () => {
+    switch (route) {
+      case 'settings':
+        return <SettingsPage {...overlayProps} />;
+      default:
+        return null;
+    }
+  };
+
   return (
-    <div className="shell" data-sidebar={drawerOpen ? 'open' : collapsed ? 'rail' : 'wide'}>
-      {state.ready && (
-        <>
-          <Sidebar
-            state={state}
-            store={store}
-            route={route}
-            collapsed={collapsed}
-            onToggle={() => {
-              if (narrow) setSidebarOpen(!sidebarOpen);
-              else setDesktopCollapsed(!desktopCollapsed);
-            }}
-            onNavigate={() => setSidebarOpen(false)}
-            onNewChat={newChat}
-            onSelectSession={showChat}
-          />
-          {drawerOpen && (
-            <button
-              type="button"
-              className="side-backdrop"
-              aria-label="关闭侧边栏"
-              onClick={() => setSidebarOpen(false)}
-            />
-          )}
-        </>
+    <div
+      className="shell"
+      data-sidebar={drawerOpen ? 'open' : collapsed ? 'rail' : 'wide'}
+      data-flip={flipped ? 'right' : 'left'}
+    >
+      <Sidebar
+        state={state}
+        store={store}
+        route={route}
+        collapsed={collapsed}
+        connected={state.ready}
+        onToggle={() => {
+          if (narrow) setSidebarOpen(!sidebarOpen);
+          else setDesktopCollapsed(!desktopCollapsed);
+        }}
+        onNavigate={() => setSidebarOpen(false)}
+        onNewChat={newChat}
+        onSelectSession={showChat}
+        pinned={prefs.pins}
+        onTogglePin={togglePin}
+        onConfirm={setConfirmRequest}
+        onConnect={() => setAuthOpen(true)}
+      />
+      {drawerOpen && (
+        <button
+          type="button"
+          className="side-backdrop"
+          aria-label="关闭侧边栏"
+          onClick={() => setSidebarOpen(false)}
+        />
       )}
 
       <div className="stage">
@@ -175,19 +299,77 @@ export function App() {
               <span className="brand-name">Agentic</span>
             </a>
           )}
-          <h1 className="topbar-title">{titleFor(route, state)}</h1>
+          <div className="title-slot">
+            <h1 className="topbar-title">{titleFor(route, state)}</h1>
+            {state.ready && route === 'sessions' && state.sessions.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="icon-btn icon-xs title-dropdown-trigger"
+                  aria-label="会话菜单"
+                  aria-expanded={titleMenuOpen}
+                  onClick={() => setTitleMenuOpen((open) => !open)}
+                >
+                  <ChevronDown aria-hidden="true" />
+                </button>
+                {titleMenuOpen && (
+                  <div className="title-menu" role="menu" aria-label="会话菜单">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setTitleMenuOpen(false);
+                        newChat();
+                      }}
+                    >
+                      <Plus aria-hidden="true" /> 新建对话
+                    </button>
+                    {state.sessions.slice(0, 8).map((session) => (
+                      <button
+                        key={session.id}
+                        type="button"
+                        role="menuitem"
+                        aria-current={state.history?.id === session.id ? 'true' : undefined}
+                        onClick={() => {
+                          setTitleMenuOpen(false);
+                          openSession(session.id);
+                        }}
+                      >
+                        <MessageSquare aria-hidden="true" />
+                        <span>{session.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
           <div className="topbar-actions">
-            {state.ready && route === 'sessions' && thread && (
+            {state.ready && route === 'sessions' && (
+              <>
+                <button
+                  ref={detailsButton}
+                  type="button"
+                  className="icon-btn"
+                  title={showDetails ? '关闭运行详情' : '打开运行详情'}
+                  aria-label="详情"
+                  aria-pressed={showDetails}
+                  onClick={() => setDetailsOpen((open) => !open)}
+                >
+                  <PanelRight />
+                </button>
+              </>
+            )}
+            {state.ready && (
               <button
-                ref={detailsButton}
                 type="button"
                 className="icon-btn"
-                title={showDetails ? '关闭运行详情' : '打开运行详情'}
-                aria-label="详情"
-                aria-pressed={showDetails}
-                onClick={() => setDetailsOpen((open) => !open)}
+                title={flipped ? '侧栏回到左侧' : '翻转侧栏'}
+                aria-label="翻转侧栏"
+                aria-pressed={flipped}
+                onClick={() => setFlipped((value) => !value)}
               >
-                <PanelRight />
+                <FlipHorizontal2 />
               </button>
             )}
             {state.ready ? (
@@ -240,7 +422,7 @@ export function App() {
                   store={store}
                   onClose={() => {
                     setDetailsOpen(false);
-                    detailsButton.current?.focus();
+                    window.requestAnimationFrame(() => detailsButton.current?.focus());
                   }}
                 />
               )}
@@ -259,7 +441,50 @@ export function App() {
             <AgentsPage state={state} store={store} />
           )}
         </div>
+
+        {state.ready && isOverlayRoute(route) && (
+          <div className="overlay-layer">{renderOverlay()}</div>
+        )}
+
+        {prefs.hud && state.ready && (
+          <div className="hud-badge" aria-label="HUD 状态">
+            <span>{pageTitles[route]}</span>
+            <span>{state.model ?? 'default'}</span>
+            <span>{state.run?.status ?? 'idle'}</span>
+          </div>
+        )}
+
+        <StatusBar
+          state={state}
+          prefs={prefs}
+          theme={prefs.theme}
+          onToggleTheme={toggleTheme}
+          onOpenCommand={() => setCommandOpen(true)}
+          onNavigate={navigate}
+          onToggleHud={() => updatePrefs((current) => ({ ...current, hud: !current.hud }))}
+        />
       </div>
+
+      <CommandPalette
+        open={commandOpen}
+        state={state}
+        store={store}
+        theme={prefs.theme}
+        pinned={prefs.pins}
+        showDetails={showDetails}
+        onClose={() => setCommandOpen(false)}
+        onNewChat={newChat}
+        onNavigate={navigate}
+        onOpenSession={openSession}
+        onToggleTheme={toggleTheme}
+        onToggleDetails={() => setDetailsOpen((open) => !open)}
+      />
+
+      <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
+      <Toasts
+        items={toasts}
+        onDismiss={(id) => setToasts((items) => items.filter((item) => item.id !== id))}
+      />
 
       <dialog
         className="auth-dialog"

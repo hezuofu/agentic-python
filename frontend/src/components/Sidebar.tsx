@@ -7,21 +7,30 @@ import {
   Lock,
   MessageSquare,
   PanelLeft,
-  Plus,
+  Pin,
   Plug,
+  Plus,
   Puzzle,
   Search,
+  Settings,
   Trash2,
+  type LucideIcon,
 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
+import type { Project } from '../contracts';
+import type { Route } from '../routes';
 import type { WorkspaceStore } from '../workspaceStore';
 import { SessionSearch } from './SessionSearch';
 
 type State = ReturnType<WorkspaceStore['snapshot']>;
-export type Route =
-  'sessions' | 'tasks' | 'artifacts' | 'memory' | 'skills' | 'connectors' | 'agents';
 
-export const navigation: { id: Route; label: string; icon: typeof Clock }[] = [
+export interface NavItem {
+  id: Route;
+  label: string;
+  icon: LucideIcon;
+}
+
+export const navigation: NavItem[] = [
   { id: 'sessions', label: '对话', icon: MessageSquare },
   { id: 'tasks', label: '后台任务', icon: Clock },
   { id: 'artifacts', label: '产物', icon: Archive },
@@ -37,18 +46,34 @@ export function Sidebar({
   route,
   onSelectSession,
   collapsed,
+  connected,
   onToggle,
   onNavigate,
   onNewChat,
+  pinned,
+  onTogglePin,
+  onConfirm,
+  onConnect,
 }: {
   state: State;
   store: WorkspaceStore;
   route: Route;
   onSelectSession: () => void;
   collapsed: boolean;
+  connected: boolean;
   onToggle: () => void;
   onNavigate: () => void;
   onNewChat: () => void;
+  pinned: string[];
+  onTogglePin: (id: string) => void;
+  onConfirm: (request: {
+    title: string;
+    description?: string;
+    confirmLabel?: string;
+    destructive?: boolean;
+    onConfirm: () => void | Promise<void>;
+  }) => void;
+  onConnect: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [creatingProject, setCreatingProject] = useState(false);
@@ -59,13 +84,79 @@ export function Sidebar({
   const awaiting = state.tasks.filter(({ status }) => status === 'paused').length;
   const needle = query.trim();
   const sessions = state.sessions;
-
+  const pinnedSessions = sessions.filter(({ id }) => pinned.includes(id));
+  const unpinned = sessions.filter(({ id }) => !pinned.includes(id));
+  const projectNames = new Map(state.projects.map(({ id, title }) => [id, title]));
+  const groups = new Map<string, Project[]>();
+  for (const session of unpinned) {
+    const name = projectNames.get(session.project_id) ?? '其他';
+    const list = groups.get(name) ?? [];
+    list.push(session);
+    groups.set(name, list);
+  }
   useLayoutEffect(() => {
     if (!collapsed && focusSearch.current) {
       focusSearch.current = false;
       searchInput.current?.focus();
     }
   }, [collapsed]);
+
+  const renderRow = ({ id, title }: Project) => (
+    <li key={id} className="session-row">
+      <button
+        type="button"
+        className="session-open"
+        disabled={state.busy}
+        aria-current={route === 'sessions' && state.history?.id === id ? 'true' : undefined}
+        title={title}
+        onClick={() =>
+          void store
+            .action(() => store.openSession(id))
+            .then((opened) => {
+              if (opened) onSelectSession();
+            })
+        }
+      >
+        <MessageSquare aria-hidden="true" />
+        <span>{title}</span>
+      </button>
+      <button
+        type="button"
+        className="session-pin"
+        title={pinned.includes(id) ? '取消置顶' : '置顶对话'}
+        aria-label={pinned.includes(id) ? `取消置顶 ${title}` : `置顶 ${title}`}
+        aria-pressed={pinned.includes(id)}
+        disabled={state.busy}
+        onClick={(event) => {
+          event.stopPropagation();
+          onTogglePin(id);
+        }}
+      >
+        <Pin aria-hidden="true" />
+      </button>
+      {route === 'sessions' && state.history?.id === id && (
+        <button
+          type="button"
+          className="session-delete"
+          title="删除对话"
+          aria-label={`删除对话 ${title}`}
+          disabled={state.busy}
+          onClick={(event) => {
+            event.stopPropagation();
+            onConfirm({
+              title: `删除对话「${title}」？`,
+              description: '该操作会删除服务端会话与其历史记录。',
+              confirmLabel: '删除',
+              destructive: true,
+              onConfirm: () => store.deleteSession(id),
+            });
+          }}
+        >
+          <Trash2 />
+        </button>
+      )}
+    </li>
+  );
 
   return (
     <aside className="sidebar" data-collapsed={collapsed} aria-label="侧边栏">
@@ -91,14 +182,22 @@ export function Sidebar({
       <button
         type="button"
         className="new-chat"
-        onClick={onNewChat}
+        onClick={connected ? onNewChat : onConnect}
+        disabled={connected && state.busy}
         aria-label="新对话"
-        title="新对话"
+        title={connected ? '新对话' : '请先连接'}
       >
         <Plus aria-hidden="true" />
         <span>新对话</span>
-        <kbd>Ctrl K</kbd>
+        {connected && <kbd>Ctrl ⇧ N</kbd>}
       </button>
+
+      {!connected && (
+        <button type="button" className="side-connect-cta" onClick={onConnect}>
+          <Lock aria-hidden="true" />
+          <span>连接以解锁全部功能</span>
+        </button>
+      )}
 
       {collapsed ? (
         <button
@@ -120,7 +219,7 @@ export function Sidebar({
             ref={searchInput}
             type="search"
             aria-label="搜索对话"
-            placeholder="搜索对话"
+            placeholder="Search sessions..."
             value={query}
             maxLength={200}
             onChange={(event) => setQuery(event.target.value)}
@@ -132,8 +231,9 @@ export function Sidebar({
         {navigation.map(({ id, label, icon: Icon }) => (
           <a
             key={id}
-            href={`#/${id}`}
+            href={connected ? `#/${id}` : undefined}
             className="side-link"
+            data-disabled={!connected || undefined}
             title={collapsed ? label : undefined}
             aria-label={
               collapsed && id === 'tasks' && awaiting > 0
@@ -141,7 +241,14 @@ export function Sidebar({
                 : label
             }
             aria-current={route === id ? 'page' : undefined}
-            onClick={onNavigate}
+            onClick={(event) => {
+              if (!connected) {
+                event.preventDefault();
+                onConnect();
+                return;
+              }
+              onNavigate();
+            }}
           >
             <Icon aria-hidden="true" />
             <span>{label}</span>
@@ -168,51 +275,30 @@ export function Sidebar({
           />
         ) : (
           <section className="side-history" aria-label="历史对话">
+            {pinnedSessions.length > 0 && (
+              <div className="side-group">
+                <header className="side-group-heading">
+                  <span>PINNED</span>
+                  <span className="count">{pinnedSessions.length}</span>
+                </header>
+                <ul className="session-list">{pinnedSessions.map(renderRow)}</ul>
+              </div>
+            )}
             <header className="side-heading">
-              <span>历史对话</span>
-              <span className="count">{state.sessions.length}</span>
+              <span>SESSIONS</span>
+              <span className="count">{sessions.length}</span>
             </header>
-            <ul className="session-list">
-              {sessions.map(({ id, title }) => (
-                <li key={id} className="session-row">
-                  <button
-                    type="button"
-                    className="session-open"
-                    disabled={state.busy}
-                    aria-current={
-                      route === 'sessions' && state.history?.id === id ? 'true' : undefined
-                    }
-                    title={title}
-                    onClick={() =>
-                      void store
-                        .action(() => store.openSession(id))
-                        .then((opened) => {
-                          if (opened) onSelectSession();
-                        })
-                    }
-                  >
-                    <MessageSquare aria-hidden="true" />
-                    <span>{title}</span>
-                  </button>
-                  {route === 'sessions' && state.history?.id === id && (
-                    <button
-                      type="button"
-                      className="session-delete"
-                      title="删除对话"
-                      aria-label={`删除对话 ${title}`}
-                      disabled={state.busy}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        if (window.confirm(`删除对话「${title}」？`))
-                          void store.action(() => store.deleteSession());
-                      }}
-                    >
-                      <Trash2 />
-                    </button>
-                  )}
-                </li>
+            <div className="side-groups">
+              {[...groups.entries()].map(([name, list]) => (
+                <div className="side-group" key={name}>
+                  <header className="side-group-heading">
+                    <span>{name}</span>
+                    <span className="count">{list.length}</span>
+                  </header>
+                  <ul className="session-list">{list.map(renderRow)}</ul>
+                </div>
               ))}
-            </ul>
+            </div>
             {!sessions.length && <p className="side-empty">还没有对话</p>}
           </section>
         ))}
@@ -273,6 +359,17 @@ export function Sidebar({
               创建
             </button>
           </form>
+        )}
+        {!collapsed && (
+          <a
+            href="#/settings"
+            className="side-link side-settings"
+            aria-current={route === 'settings' ? 'page' : undefined}
+            onClick={onNavigate}
+          >
+            <Settings aria-hidden="true" />
+            <span>设置</span>
+          </a>
         )}
         <button
           type="button"

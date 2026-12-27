@@ -202,7 +202,16 @@ configured API token, shows every screen immediately, and persists the token in
 `localStorage` across reloads. Other clients still need
 `Authorization: Bearer <AGENTIC_API_TOKEN>`, and the token can be cleared with
 the lock control. The server serves the compiled client and API from the same
-origin. Model credentials stay on the server.
+origin. Model credentials stay on the server. Locking the workspace disables
+automatic sign-in in that tab until you reconnect, including across reloads.
+
+Workspace settings supply the model and working-directory hint for new chats.
+An explicit model preference takes precedence over the chosen profile's model,
+and unavailable models fall back to an available choice. The directory is
+included in the message and does not change the server process's working
+directory. Automatic approval from settings applies only to the first
+foreground execution of a new chat; it does not apply to background tasks or
+subsequent runs. Importing settings always resets the default to manual approval.
 
 The web client is a three-column workspace: a sidebar with search, projects,
 chat history, background tasks and capability screens (`#/memory`, `#/skills`,

@@ -68,6 +68,11 @@ def app_for(root: Path):
         direct_connector_tools=("lookup",),
         available_models=["agnes-3.0-flash", "fast-mini"],
     )
+
+    @app.get("/v1/local-session")
+    async def local_session():
+        return {"token": "workspace-test-token"}
+
     app.mount("/", StaticFiles(directory="frontend/dist", html=True), name="workspace")
     return app
 
