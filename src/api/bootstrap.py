@@ -4,9 +4,9 @@ import os
 from collections.abc import Callable, Iterable
 from functools import partial
 
-from agentic import Agent, AgentRuntime, ContextBudget, RuntimeComponents
+from agentic import Agent, AgentRuntime, ContextBudget, Model, RuntimeComponents
 from agentic.memory import MemoryPlugin, SQLiteLongTermMemory
-from agentic.models import ChatCompletionsHTTPModel
+from agentic.models import ChatCompletionsModel
 from api.limits import ChatLimits
 from api.services.capabilities import ModelCatalog, SkillRuntimeSource
 
@@ -32,12 +32,12 @@ def _context_budget_from_env() -> ContextBudget | None:
 def _default_runtime(
     context_budget: ContextBudget | None,
     skill_catalog: SkillRuntimeSource,
-    model_factory: Callable[[str | None], ChatCompletionsHTTPModel] | None = None,
+    model_factory: Callable[[str | None], Model] | None = None,
     model_name: str | None = None,
 ) -> AgentRuntime:
     db_path = os.getenv("AGENTIC_MEMORY_DB_PATH", "").strip()
     plugins = [MemoryPlugin(SQLiteLongTermMemory(db_path))] if db_path else []
-    model = model_factory(model_name) if model_factory else ChatCompletionsHTTPModel.from_env()
+    model = model_factory(model_name) if model_factory else ChatCompletionsModel.from_env()
     active = skill_catalog.active()
     return AgentRuntime(
         Agent(
@@ -57,7 +57,7 @@ def resolve_defaults(
     skill_catalog: SkillRuntimeSource,
     limits: ChatLimits | None,
     available_models: Iterable[str] | None,
-    model_factory: Callable[[str | None], ChatCompletionsHTTPModel] | None = None,
+    model_factory: Callable[[str | None], Model] | None = None,
 ) -> tuple[Callable[[str | None], AgentRuntime] | None, ChatLimits, ModelCatalog]:
     factory: Callable[[str | None], AgentRuntime] | None = None
     if runtime_factory is not None:

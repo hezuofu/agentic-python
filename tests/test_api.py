@@ -52,7 +52,7 @@ class EchoModel:
 
 
 async def test_authenticated_default_runtime_loads_server_skill(tmp_path, monkeypatch):
-    from agentic.models import ChatCompletionsHTTPModel
+    from agentic.models import ChatCompletionsModel
     from agentic.skills import LocalSkillCatalog
     from api.main import create_app
 
@@ -71,7 +71,7 @@ async def test_authenticated_default_runtime_loads_server_skill(tmp_path, monkey
             assert "Use a concise opening." in messages[-1].content
             return ModelResponse(text="Drafted")
 
-    monkeypatch.setattr(ChatCompletionsHTTPModel, "from_env", SkillModel)
+    monkeypatch.setattr(ChatCompletionsModel, "from_env", SkillModel)
     principal = TenantPrincipal("local", "operator", {"chat": frozenset({"load_skill"})})
     app = create_app(
         authenticate={"test-token": principal}.get,
@@ -96,7 +96,7 @@ async def test_authenticated_default_runtime_loads_server_skill(tmp_path, monkey
 async def test_default_http_context_budget(monkeypatch, maximum, reserve, rejected):
     from uuid import UUID
 
-    from agentic.models import ChatCompletionsHTTPModel
+    from agentic.models import ChatCompletionsModel
     from api.main import create_app
 
     calls = []
@@ -111,7 +111,7 @@ async def test_default_http_context_budget(monkeypatch, maximum, reserve, reject
             async for event in super().stream(*args, **kwargs):
                 yield event
 
-    monkeypatch.setattr(ChatCompletionsHTTPModel, "from_env", RecordingModel)
+    monkeypatch.setattr(ChatCompletionsModel, "from_env", RecordingModel)
     monkeypatch.delenv("AGENTIC_MEMORY_DB_PATH", raising=False)
     for name, value in (
         ("AGENTIC_CONTEXT_MAX_TOKENS", maximum),
@@ -273,7 +273,7 @@ async def test_authenticator_failure_is_redacted_and_does_not_start_sse():
 
 
 async def test_default_http_memory_is_opt_in_and_isolates_json_and_sse(tmp_path, monkeypatch):
-    from agentic.models import ChatCompletionsHTTPModel
+    from agentic.models import ChatCompletionsModel
     from api.auth import BearerTokens
     from api.main import create_app
 
@@ -287,7 +287,7 @@ async def test_default_http_memory_is_opt_in_and_isolates_json_and_sse(tmp_path,
             yield ModelTextDelta(result.text)
             yield result
 
-    monkeypatch.setattr(ChatCompletionsHTTPModel, "from_env", ContextModel)
+    monkeypatch.setattr(ChatCompletionsModel, "from_env", ContextModel)
     monkeypatch.delenv("AGENTIC_MEMORY_DB_PATH", raising=False)
     path = tmp_path / "memory.sqlite"
     principals = [TenantPrincipal(name, "member", {"chat": ()}) for name in ("first", "second")]

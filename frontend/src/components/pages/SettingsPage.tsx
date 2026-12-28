@@ -180,7 +180,7 @@ export function SettingsPage({
           <div className="list-group">
             <ListRow
               label="颜色模式"
-              description="浅色 / 深色双主题"
+              description="浅色 / 深色 / 跟随系统"
               control={
                 <div className="segmented" role="group" aria-label="颜色模式">
                   <button
@@ -196,6 +196,13 @@ export function SettingsPage({
                     onClick={() => update((current) => ({ ...current, theme: 'dark' }))}
                   >
                     深色
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={prefs.theme === 'system'}
+                    onClick={() => update((current) => ({ ...current, theme: 'system' }))}
+                  >
+                    跟随系统
                   </button>
                 </div>
               }

@@ -131,7 +131,8 @@ test('manages models from settings only', async ({ page }) => {
 
   const name = `ui-model-${Date.now()}`;
   await page.getByRole('button', { name: '新增模型' }).click();
-  await page.getByLabel('模型名称').fill(name);
+  await page.getByLabel('模型路由名').fill(name);
+  await page.getByLabel('供应商模型名').fill('vendor-model-v1');
   await page.getByLabel('模型 Base URL').fill('https://example.com/v1');
   await page.getByLabel('模型 API Key').fill('sk-ui-test');
   await page.getByLabel('模型参数 JSON').fill('{"temperature":0.2}');
@@ -139,8 +140,12 @@ test('manages models from settings only', async ({ page }) => {
   const card = page.locator('.item-card').filter({ hasText: name });
   await expect(card).toBeVisible();
   await expect(card).toContainText('temperature');
+  await expect(card).toContainText('vendor-model-v1');
 
   await card.getByRole('button', { name: `编辑模型 ${name}` }).click();
+  await expect(page.getByLabel('模型路由名')).toHaveValue(name);
+  await expect(page.getByLabel('供应商模型名')).toHaveValue('vendor-model-v1');
+  await page.getByLabel('供应商模型名').fill('vendor-model-v2');
   await page.getByLabel('模型 Base URL').fill('https://second.example.com/v1');
   await page.getByRole('button', { name: '保存模型' }).click();
   await expect(page.getByText('更换模型端点需要重新填写 API Key')).toBeVisible();
@@ -148,6 +153,7 @@ test('manages models from settings only', async ({ page }) => {
   await page.getByLabel('模型参数 JSON').fill('{"temperature":0.7}');
   await page.getByRole('button', { name: '保存模型' }).click();
   await expect(card).toContainText('0.7');
+  await expect(card).toContainText('vendor-model-v2');
   await card.getByRole('button', { name: `停用模型 ${name}` }).click();
   await expect(card).toContainText('已停用');
   await card.getByRole('button', { name: `启用模型 ${name}` }).click();

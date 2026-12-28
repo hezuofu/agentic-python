@@ -1,38 +1,76 @@
 import { Cpu, Pencil, Plus, RefreshCw, Star, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import type { ModelDetail, ModelPayload } from '../../api';
+import type { ModelDetail, ModelPayload, ModelProvider } from '../../api';
 import type { Json } from '../../contracts';
 import type { WorkspaceStore } from '../../workspaceStore';
 import { display } from '../../workspaceStore';
 import { EmptyState, SectionHeading } from '../Overlay';
 
-const paramKeys = [
-  'timeout',
-  'max_response_bytes',
-  'extra_headers',
-  'temperature',
-  'max_tokens',
-  'extra_body',
-  'provider_name',
-];
+const providerParams: Record<ModelProvider, string[]> = {
+  chat_completions: [
+    'temperature',
+    'max_tokens',
+    'timeout',
+    'max_response_bytes',
+    'extra_headers',
+    'extra_body',
+    'provider_name',
+  ],
+  anthropic: [
+    'temperature',
+    'max_tokens',
+    'timeout',
+    'max_response_bytes',
+    'extra_headers',
+    'extra_body',
+    'anthropic_version',
+  ],
+  responses: [
+    'temperature',
+    'max_output_tokens',
+    'timeout',
+    'max_response_bytes',
+    'extra_headers',
+    'extra_body',
+    'instructions',
+  ],
+};
+
+const providerLabels: Record<ModelProvider, string> = {
+  chat_completions: 'Chat Completions',
+  anthropic: 'Anthropic Messages',
+  responses: 'OpenAI Responses',
+};
+
+const providerHints: Record<ModelProvider, string> = {
+  chat_completions: 'OpenAI 兼容端点，例如 https://api.example.com/v1',
+  anthropic: 'Anthropic Messages，例如 https://api.anthropic.com/v1',
+  responses: 'OpenAI Responses，例如 https://api.openai.com/v1',
+};
+
+const providerOf = (model: ModelDetail): ModelProvider => model.provider ?? 'chat_completions';
 
 type Draft = {
   id?: string;
   name: string;
+  model: string;
   base_url: string;
   api_key: string;
   params: string;
   is_default: boolean;
   enabled: boolean;
+  provider: ModelProvider;
 };
 
 const emptyDraft: Draft = {
   name: '',
+  model: '',
   base_url: 'https://',
   api_key: '',
   params: '{}',
   is_default: false,
   enabled: true,
+  provider: 'chat_completions',
 };
 
 export function ModelsManager({
@@ -86,11 +124,13 @@ export function ModelsManager({
     setDraft({
       id: model.id,
       name: model.name,
+      model: model.model ?? model.name,
       base_url: model.base_url,
       api_key: '',
       params: JSON.stringify(model.params, null, 2),
       is_default: model.is_default,
       enabled: model.enabled,
+      provider: providerOf(model),
     });
   };
 
@@ -121,10 +161,12 @@ export function ModelsManager({
     }
     const payload: ModelPayload = {
       name: draft.name.trim(),
+      model: draft.model.trim() || draft.name.trim(),
       base_url: draft.base_url.trim(),
       params,
       is_default: draft.is_default,
       enabled: draft.enabled,
+      provider: draft.provider,
       ...(apiKey ? { api_key: apiKey } : {}),
     };
     setError('');
@@ -145,10 +187,12 @@ export function ModelsManager({
     try {
       await store.client.updateModel(model.id, {
         name: model.name,
+        model: model.model ?? model.name,
         base_url: model.base_url,
         params: model.params,
         is_default: model.is_default,
         enabled: model.enabled,
+        provider: providerOf(model),
         ...change,
       });
       await refresh();
@@ -225,27 +269,50 @@ export function ModelsManager({
         <form className="form-card" onSubmit={(event) => void save(event)}>
           <div className="form-row">
             <label className="field">
-              <span>模型名称</span>
+              <span>协议</span>
+              <select
+                aria-label="模型协议"
+                value={draft.provider}
+                onChange={(event) => patch({ provider: event.target.value as ModelProvider })}
+              >
+                {(Object.keys(providerLabels) as ModelProvider[]).map((key) => (
+                  <option key={key} value={key}>
+                    {providerLabels[key]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>模型路由名</span>
               <input
-                aria-label="模型名称"
-                placeholder="例如 gpt-4o-mini"
+                aria-label="模型路由名"
+                placeholder="例如 chat-default"
                 value={draft.name}
                 maxLength={200}
                 required
                 onChange={(event) => patch({ name: event.target.value })}
               />
             </label>
-            <label className="field">
-              <span>Base URL</span>
-              <input
-                aria-label="模型 Base URL"
-                placeholder="https://api.example.com/v1"
-                value={draft.base_url}
-                required
-                onChange={(event) => patch({ base_url: event.target.value })}
-              />
-            </label>
           </div>
+          <label className="field">
+            <span>供应商模型名</span>
+            <input
+              placeholder={draft.name.trim() || '例如 gpt-4o-mini'}
+              value={draft.model}
+              maxLength={200}
+              onChange={(event) => patch({ model: event.target.value })}
+            />
+          </label>
+          <label className="field">
+            <span>Base URL</span>
+            <input
+              aria-label="模型 Base URL"
+              placeholder={providerHints[draft.provider]}
+              value={draft.base_url}
+              required
+              onChange={(event) => patch({ base_url: event.target.value })}
+            />
+          </label>
           <label className="field">
             <span>API Key{draft.id ? '（留空保留原密钥）' : ''}</span>
             <input
@@ -268,7 +335,8 @@ export function ModelsManager({
             />
           </label>
           <p className="hint-line">
-            支持参数：{paramKeys.join('、')}。密钥加密落库，接口只返回是否已配置。
+            支持参数：{providerParams[draft.provider].join('、')}
+            。密钥加密落库，接口只返回是否已配置。
           </p>
           <div className="model-flags">
             <label className="model-flag">
@@ -317,10 +385,14 @@ export function ModelsManager({
                   <Cpu />
                 </span>
                 <strong className="mono">{model.name}</strong>
+                <span className="tag">{providerLabels[providerOf(model)]}</span>
                 {model.is_default && <span className="tag">默认</span>}
                 {!model.enabled && <span className="tag">已停用</span>}
                 {!model.has_key && <span className="tag">缺少密钥</span>}
               </div>
+              {model.model && model.model !== model.name && (
+                <small className="muted small mono">{model.model}</small>
+              )}
               <small className="muted small mono">{model.base_url}</small>
               {Object.keys(model.params).length > 0 && <pre>{display(model.params)}</pre>}
               <div className="model-actions">

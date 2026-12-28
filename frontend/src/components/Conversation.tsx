@@ -4,9 +4,11 @@ import {
   Bot,
   Check,
   ChevronDown,
+  ChevronUp,
   Clock,
   ClipboardList,
   Copy,
+  Download,
   FileText,
   Folder,
   Image as ImageIcon,
@@ -25,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  isValidElement,
   memo,
   useEffect,
   useLayoutEffect,
@@ -93,6 +96,154 @@ function textOf(content: Json | undefined): string {
     if (parts.length) return parts.join('\n');
   }
   return JSON.stringify(content, null, 2);
+}
+
+function nodeText(node: ReactNode): string {
+  if (node == null || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).join('');
+  if (isValidElement(node)) {
+    return nodeText((node.props as { children?: ReactNode }).children);
+  }
+  return '';
+}
+
+const codeExtensions: Record<string, string> = {
+  bash: 'sh',
+  c: 'c',
+  cpp: 'cpp',
+  css: 'css',
+  diff: 'diff',
+  go: 'go',
+  html: 'html',
+  java: 'java',
+  js: 'js',
+  json: 'json',
+  jsx: 'jsx',
+  markdown: 'md',
+  md: 'md',
+  php: 'php',
+  py: 'py',
+  python: 'py',
+  rb: 'rb',
+  rs: 'rs',
+  rust: 'rs',
+  sh: 'sh',
+  shell: 'sh',
+  sql: 'sql',
+  toml: 'toml',
+  ts: 'ts',
+  tsx: 'tsx',
+  txt: 'txt',
+  typescript: 'ts',
+  xml: 'xml',
+  yaml: 'yaml',
+  yml: 'yaml',
+  zsh: 'sh',
+};
+
+function saveCode(text: string, language: string): void {
+  const extension = codeExtensions[language.toLowerCase()] ?? 'txt';
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `snippet.${extension}`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [result, setResult] = useState<'copied' | 'failed'>();
+  return (
+    <button
+      type="button"
+      className="icon-btn"
+      title={label}
+      aria-label={label}
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          setResult('copied');
+        } catch {
+          setResult('failed');
+        }
+        setTimeout(() => setResult(undefined), 1400);
+      }}
+    >
+      {result === 'copied' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+      <span className="sr-only" aria-live="polite">
+        {result === 'copied' ? '已复制' : result === 'failed' ? '无法复制，请手动选取文本' : ''}
+      </span>
+    </button>
+  );
+}
+
+const collapseAfterLines = 18;
+
+function CodeBlock({ className, children }: { className?: string; children?: ReactNode }) {
+  const text = nodeText(children).replace(/\n$/, '');
+  const language = /language-([\w+#.-]+)/.exec(className ?? '')?.[1] ?? '';
+  const lines = text ? text.split('\n').length : 0;
+  const collapsible = lines > collapseAfterLines;
+  const [expanded, setExpanded] = useState(!collapsible);
+  const [result, setResult] = useState<'copied' | 'failed'>();
+  return (
+    <div className="code-card">
+      <div className="code-card-head">
+        <span className="code-lang">{language || 'text'}</span>
+        <span className="code-lines">{lines} 行</span>
+        <div className="code-card-actions">
+          {collapsible && (
+            <button
+              type="button"
+              className="code-action"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((open) => !open)}
+            >
+              {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+              {expanded ? '收起' : '展开'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="code-action"
+            title="复制代码"
+            aria-label="复制代码"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(text);
+                setResult('copied');
+              } catch {
+                setResult('failed');
+              }
+              setTimeout(() => setResult(undefined), 1400);
+            }}
+          >
+            {result === 'copied' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+            {result === 'copied' ? '已复制' : '复制'}
+          </button>
+          <button
+            type="button"
+            className="code-action"
+            title="下载代码"
+            aria-label="下载代码"
+            onClick={() => saveCode(text, language)}
+          >
+            <Download aria-hidden="true" />
+            下载
+          </button>
+        </div>
+      </div>
+      <pre className={collapsible && !expanded ? 'code-clamped' : undefined}>
+        <code className={className}>{text}</code>
+      </pre>
+      <span className="sr-only" aria-live="polite">
+        {result === 'failed' ? '无法复制代码，请手动选取文本' : ''}
+      </span>
+    </div>
+  );
 }
 
 type ToolEntry = { call: ToolCallRecord; result?: string };
@@ -214,7 +365,7 @@ const ReplyText = memo(function ReplyText({
 }) {
   const components = useMemo<Components>(
     () => ({
-      pre: ({ children }) => <pre tabIndex={0}>{children}</pre>,
+      pre: ({ children }) => <>{children}</>,
       table: ({ children }) => (
         <div className="markdown-table-scroll" role="region" aria-label="回复表格" tabIndex={0}>
           <table>{children}</table>
@@ -243,21 +394,23 @@ const ReplyText = memo(function ReplyText({
         return <a href={href}>{children}</a>;
       },
       code: ({ children, className }) => {
-        if (!className && !String(children).includes('\n')) {
-          const target = findArtifact(String(children), artifacts);
-          if (target && onOpenArtifact) {
-            return (
-              <button
-                type="button"
-                className="inline-file-link"
-                title={`在右侧预览 ${target.name}`}
-                onClick={() => onOpenArtifact(target.id)}
-              >
-                <FileText aria-hidden="true" />
-                <span>{children}</span>
-              </button>
-            );
-          }
+        const text = nodeText(children);
+        if (className || text.includes('\n')) {
+          return <CodeBlock className={className}>{children}</CodeBlock>;
+        }
+        const target = findArtifact(text, artifacts);
+        if (target && onOpenArtifact) {
+          return (
+            <button
+              type="button"
+              className="inline-file-link"
+              title={`在右侧预览 ${target.name}`}
+              onClick={() => onOpenArtifact(target.id)}
+            >
+              <FileText aria-hidden="true" />
+              <span>{children}</span>
+            </button>
+          );
         }
         return <code className={className}>{children}</code>;
       },
@@ -324,6 +477,10 @@ function formatSize(size: number) {
   return `${(size / 1024).toFixed(1)} KB`;
 }
 
+function dragHasFiles(event: React.DragEvent) {
+  return Array.from(event.dataTransfer?.types ?? []).includes('Files');
+}
+
 function Composer({
   text,
   setText,
@@ -352,6 +509,8 @@ function Composer({
   const [workdirDraft, setWorkdirDraft] = useState('');
   const [listening, setListening] = useState(false);
   const [voiceNote, setVoiceNote] = useState('');
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const recognition = useRef<SpeechRecognitionLike | null>(null);
   const speechBase = useRef('');
@@ -510,7 +669,39 @@ function Composer({
     : '工作目录';
 
   return (
-    <form ref={form} className="composer" onSubmit={submit}>
+    <form
+      ref={form}
+      className="composer"
+      onSubmit={submit}
+      onDragEnter={(event) => {
+        if (!dragHasFiles(event)) return;
+        event.preventDefault();
+        dragDepth.current += 1;
+        if (!blocked) setDragging(true);
+      }}
+      onDragOver={(event) => {
+        if (!dragHasFiles(event)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+      }}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (!dragDepth.current) setDragging(false);
+      }}
+      onDrop={(event) => {
+        if (!dragHasFiles(event)) return;
+        event.preventDefault();
+        dragDepth.current = 0;
+        setDragging(false);
+        if (!blocked) void addFiles(event.dataTransfer.files);
+      }}
+    >
+      {dragging && (
+        <div className="composer-drop">
+          <Paperclip aria-hidden="true" />
+          <span>松开以添加文本附件</span>
+        </div>
+      )}
       {attachments.length > 0 && (
         <div className="attachment-row">
           {attachments.map((file) => (
@@ -541,6 +732,13 @@ function Composer({
         autoFocus={autoFocus}
         maxLength={16000}
         onChange={(event) => setText(event.target.value)}
+        onPaste={(event) => {
+          const dropped = event.clipboardData?.files;
+          if (!dropped?.length || blocked) return;
+          if (event.clipboardData.getData('text/plain')) return;
+          event.preventDefault();
+          void addFiles(dropped);
+        }}
         onKeyDown={(event) => {
           if (
             event.key !== 'Enter' ||
@@ -1070,6 +1268,17 @@ export function Conversation({
   const blocked = busy || Boolean(run?.approval);
   const isHome = !history && !run && !draft && !task;
   const entries = useMemo(() => parseThread(history?.history ?? []), [history]);
+  const lastAssistant = entries.reduce(
+    (latest, entry, index) => (entry.kind === 'assistant' ? index : latest),
+    -1,
+  );
+  const userBefore = (index: number) => {
+    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+      const candidate = entries[cursor];
+      if (candidate.kind === 'user') return candidate;
+    }
+    return undefined;
+  };
   const liveVisible = Boolean(
     run &&
     (run.trace.length ||
@@ -1194,6 +1403,7 @@ export function Conversation({
                     {entry.text && <span className="bubble-text">{entry.text}</span>}
                   </div>
                   <div className="message-actions">
+                    <CopyButton text={entry.text} label="复制消息" />
                     <button
                       type="button"
                       className="icon-btn"
@@ -1250,7 +1460,28 @@ export function Conversation({
                     />
                   )}
                   {entry.tools.length > 0 && <ToolList tools={entry.tools} />}
-                  {entry.text && <CopyReply text={entry.text} />}
+                  <div className="message-actions">
+                    {entry.text && <CopyReply text={entry.text} />}
+                    {index === lastAssistant && userBefore(index) && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="重新生成"
+                        aria-label="重新生成"
+                        disabled={blocked}
+                        onClick={() => {
+                          const previous = userBefore(index);
+                          if (previous) {
+                            void store.action(() =>
+                              store.resendMessage(previous.index, previous.raw),
+                            );
+                          }
+                        }}
+                      >
+                        <RotateCcw aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </article>
             ),

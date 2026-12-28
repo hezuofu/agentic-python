@@ -1,4 +1,4 @@
-import { Activity, Bot, Clock, Command, Moon, Sun } from 'lucide-react';
+import { Activity, Bot, Clock, Command, Monitor, Moon, Sun } from 'lucide-react';
 import type { Preferences, Theme } from '../preferences';
 import type { Route } from '../routes';
 import type { WorkspaceStore } from '../workspaceStore';
@@ -87,10 +87,22 @@ export function StatusBar({
           type="button"
           className="statusbar-button"
           aria-label="切换主题"
-          title={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+          title={
+            theme === 'light'
+              ? '切换到深色主题'
+              : theme === 'dark'
+                ? '切换到跟随系统'
+                : '切换到浅色主题'
+          }
           onClick={onToggleTheme}
         >
-          {theme === 'dark' ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
+          {theme === 'light' ? (
+            <Sun aria-hidden="true" />
+          ) : theme === 'dark' ? (
+            <Moon aria-hidden="true" />
+          ) : (
+            <Monitor aria-hidden="true" />
+          )}
         </button>
       </span>
     </footer>

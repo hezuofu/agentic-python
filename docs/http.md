@@ -279,3 +279,35 @@ browser Web Speech API when available.
 For frontend development run `npm --prefix ./frontend run dev` alongside the
 example API on port `8000` and open the Vite URL (`http://127.0.0.1:5173/`). Run
 `npm test` from `frontend/` after building and installing Playwright Chromium.
+
+## Model Provider Configuration
+
+`ModelStore` persists one row per route and stores the credential encrypted at
+rest. `name` is the route used by clients; `model` is sent to the provider. On
+creation, `model` defaults to `name` and `provider` defaults to `chat_completions`.
+On the first connection, older databases get the missing columns and existing
+routes keep their original names and provider model identifiers.
+
+```http
+POST /v1/models
+Content-Type: application/json
+
+{
+  "name": "claude",
+  "model": "claude-sonnet-4-5",
+  "base_url": "https://api.anthropic.test/v1",
+  "api_key": "...",
+  "provider": "anthropic",
+  "params": {"max_tokens": 4096},
+  "is_default": false
+}
+```
+
+`GET /v1/models` keeps returning `{name, default}`. `GET /v1/models/details` adds
+`model`, `provider`, and `capabilities` for the management screen. On update,
+omitted `model` and `provider` values are preserved. Change `model` without
+changing `name` to keep existing client selections working. Environment seeding
+initially sets both names to the same value.
+
+The service validates parameters against the selected protocol and rejects
+invalid configurations with `422` without updating the saved model.

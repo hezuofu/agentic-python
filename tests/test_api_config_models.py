@@ -1,6 +1,7 @@
 import io
 import json
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -8,6 +9,68 @@ from agentic.tenancy import TenantPrincipal
 
 pytest.importorskip("fastapi")
 httpx = pytest.importorskip("httpx")
+
+
+def test_model_store_selects_adapter_per_provider(tmp_path):
+    from agentic import AnthropicMessagesModel, ChatCompletionsModel, ResponsesModel
+    from api.services.models import ModelStore, ModelStoreError
+
+    store = ModelStore(tmp_path / "models.db")
+    chat = store.upsert(
+        {
+            "name": "chat-model",
+            "base_url": "http://chat.example/v1",
+            "api_key": "k",
+            "is_default": True,
+        }
+    )
+    assert chat["provider"] == "chat_completions"
+    assert isinstance(store.build_model(), ChatCompletionsModel)
+
+    anthropic = store.upsert(
+        {
+            "name": "claude-model",
+            "base_url": "http://claude.example/v1",
+            "api_key": "k",
+            "provider": "anthropic",
+            "params": {"max_tokens": 64},
+        }
+    )
+    assert anthropic["capabilities"]["vision"] is False
+    built = store.build_model("claude-model")
+    assert isinstance(built, AnthropicMessagesModel) and built.max_tokens == 64
+
+    store.upsert(
+        {
+            "name": "gpt-model",
+            "base_url": "http://gpt.example/v1",
+            "api_key": "k",
+            "provider": "responses",
+            "params": {"max_output_tokens": 32},
+        }
+    )
+    assert isinstance(store.build_model("gpt-model"), ResponsesModel)
+
+    with pytest.raises(ModelStoreError) as caught:
+        store.upsert({"name": "bad", "base_url": "http://h/v1", "api_key": "k", "provider": "grpc"})
+    assert caught.value.code == "invalid_provider"
+
+    with pytest.raises(ModelStoreError) as caught:
+        store.upsert(
+            {
+                "name": "bad-params",
+                "base_url": "http://h/v1",
+                "api_key": "k",
+                "provider": "anthropic",
+                "params": {"max_output_tokens": 4},
+            }
+        )
+    assert caught.value.code == "invalid_params"
+
+    updated = store.upsert(
+        {"name": "claude-model", "base_url": "http://claude.example/v1"}, model_id=anthropic["id"]
+    )
+    assert updated["provider"] == "anthropic"
 
 
 @pytest.fixture
@@ -57,6 +120,32 @@ async def test_model_store_seeds_from_env_and_builds_adapter(stores):
     assert all(item["has_key"] for item in details)
     assert all("api_key" not in item and "api_key_enc" not in item for item in details)
     assert "secret-key" not in (stores[1].path).read_bytes().decode("latin-1")
+
+
+@pytest.mark.parametrize("with_provider", [False, True])
+def test_model_store_migrates_existing_routes(tmp_path, with_provider):
+    from api.services.models import ModelStore
+    from api.services.secrets import encrypt_secret
+
+    store = ModelStore(tmp_path / "legacy.db")
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute("""CREATE TABLE models (
+            id TEXT PRIMARY KEY, name TEXT UNIQUE, base_url TEXT NOT NULL,
+            api_key_enc BLOB, params TEXT NOT NULL DEFAULT '{}',
+            is_default INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1
+        )""")
+        if with_provider:
+            db.execute("ALTER TABLE models ADD COLUMN provider TEXT DEFAULT 'responses'")
+        db.execute(
+            "INSERT INTO models (id, name, base_url, api_key_enc, is_default)"
+            " VALUES (?, ?, ?, ?, 1)",
+            ("row", "legacy-model", "https://provider.example/v1", encrypt_secret("test-key")),
+        )
+
+    detail = store.details()[0]
+    assert detail["provider"] == ("responses" if with_provider else "chat_completions")
+    assert detail["model"] == store.default == "legacy-model"
+    assert store.build_model("legacy-model").model == "legacy-model"
 
 
 async def test_config_and_model_routes(stores):
@@ -117,10 +206,36 @@ async def test_config_and_model_routes(stores):
             if item["name"] == "custom"
         )
         assert detail["params"] == {"max_tokens": 2048, "timeout": 30}
+        assert detail["model"] == "custom"
         assert detail["has_key"] is True
         assert models.build_model("custom").max_tokens == 2048
         replacement = {"name": "custom", "base_url": "https://other.example/v1"}
         path = f"/v1/models/{detail['id']}"
+        same_endpoint = {"name": "custom", "base_url": detail["base_url"]}
+        for params in (
+            {"max_tokens": "bad"},
+            {"max_tokens": None},
+            {"max_tokens": True},
+            {"timeout": 0},
+            {"extra_headers": {"X-Test": 1}},
+            {"extra_body": []},
+            [],
+        ):
+            invalid = {**same_endpoint, "provider": "anthropic", "params": params}
+            for method, url, body in (
+                ("PATCH", path, invalid),
+                ("POST", "/v1/models", {**invalid, "name": "invalid", "api_key": "test-key"}),
+            ):
+                refused = await http.request(method, url, json=body)
+                assert refused.status_code == 422
+                assert refused.json()["detail"]["code"] == "invalid_params"
+        assert models.build_model("custom").max_tokens == 2048
+        assert not models.allows("invalid")
+        changed = await http.patch(path, json={**same_endpoint, "model": "vendor-model-v2"})
+        assert changed.status_code == 200
+        assert changed.json()["model"] == "vendor-model-v2"
+        assert models.allows("custom") and not models.allows("vendor-model-v2")
+        assert models.build_model("custom").model == "vendor-model-v2"
         for missing in ({}, {"api_key": "   "}):
             refused = await http.patch(path, json={**replacement, **missing})
             assert refused.status_code == 422
@@ -128,6 +243,7 @@ async def test_config_and_model_routes(stores):
         assert models.build_model("custom").base_url == "https://custom.example/v1"
         assert (await http.patch(path, json={**replacement, "api_key": "replacement"})).is_success
         assert models.build_model("custom").api_key == "replacement"
+        assert models.build_model("custom").model == "vendor-model-v2"
         assert (await http.delete(f"/v1/models/{detail['id']}")).status_code == 204
 
 
@@ -137,6 +253,7 @@ async def test_chat_uses_selected_model_transport_and_rejects_disabled_model(sto
     _, models = stores
     custom = {
         "name": "custom",
+        "model": "custom-upstream",
         "base_url": "https://custom.example/v1",
         "api_key": "custom-key",
         "params": {"temperature": 0.7},
@@ -170,7 +287,12 @@ async def test_chat_uses_selected_model_transport_and_rejects_disabled_model(sto
         assert refused.status_code == 422
     assert [(url, key, body["model"], body["temperature"]) for url, key, body in calls] == [
         ("https://provider.example/v1/chat/completions", "Bearer secret-key", "primary-model", 0.3),
-        ("https://custom.example/v1/chat/completions", "Bearer custom-key", "custom", 0.7),
+        (
+            "https://custom.example/v1/chat/completions",
+            "Bearer custom-key",
+            "custom-upstream",
+            0.7,
+        ),
     ]
 
 

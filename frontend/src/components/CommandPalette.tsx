@@ -1,6 +1,9 @@
 import {
   Command,
+  Download,
+  FileJson,
   MessageSquare,
+  Monitor,
   Moon,
   PanelRight,
   Pin,
@@ -36,6 +39,7 @@ export function CommandPalette({
   onOpenSession,
   onToggleTheme,
   onToggleDetails,
+  onExport,
 }: {
   open: boolean;
   state: ReturnType<WorkspaceStore['snapshot']>;
@@ -48,6 +52,7 @@ export function CommandPalette({
   onOpenSession: (id: string) => void;
   onToggleTheme: () => void;
   onToggleDetails: () => void;
+  onExport: (format: 'md' | 'json') => void;
 }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -74,8 +79,13 @@ export function CommandPalette({
       {
         id: 'toggle-theme',
         group: '操作',
-        label: theme === 'dark' ? '切换到浅色主题' : '切换到深色主题',
-        icon: theme === 'dark' ? Sun : Moon,
+        label:
+          theme === 'light'
+            ? '切换到深色主题'
+            : theme === 'dark'
+              ? '切换到跟随系统'
+              : '切换到浅色主题',
+        icon: theme === 'light' ? Moon : theme === 'dark' ? Monitor : Sun,
         run: onToggleTheme,
       },
     ];
@@ -88,6 +98,28 @@ export function CommandPalette({
         icon: PanelRight,
         run: onToggleDetails,
       });
+      actions.push(
+        {
+          id: 'export-markdown',
+          group: '操作',
+          label: '导出当前对话（Markdown）',
+          icon: Download,
+          run: () => {
+            onExport('md');
+            onClose();
+          },
+        },
+        {
+          id: 'export-json',
+          group: '操作',
+          label: '导出当前对话（JSON）',
+          icon: FileJson,
+          run: () => {
+            onExport('json');
+            onClose();
+          },
+        },
+      );
     }
 
     const nav: CommandItem[] = state.ready
@@ -124,6 +156,8 @@ export function CommandPalette({
     onOpenSession,
     onToggleTheme,
     onToggleDetails,
+    onExport,
+    onClose,
   ]);
 
   const needle = query.trim().toLowerCase();

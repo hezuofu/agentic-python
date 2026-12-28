@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 
-export type Theme = 'light' | 'dark';
+export type Theme = 'light' | 'dark' | 'system';
 export type ApprovalMode = 'ask' | 'auto';
 
 export interface Settings {
@@ -175,7 +175,7 @@ export function readPreferences(): Preferences {
         ? parsed.profiles
         : [{ ...defaultProfile }];
     return {
-      theme: parsed.theme === 'dark' ? 'dark' : 'light',
+      theme: parsed.theme === 'dark' || parsed.theme === 'system' ? parsed.theme : 'light',
       pins: Array.isArray(parsed.pins)
         ? parsed.pins.filter((item): item is string => typeof item === 'string')
         : [],
@@ -253,7 +253,7 @@ const profile = objectOf({
   createdAt: text,
 });
 const checks: Omit<Record<keyof Preferences, Check>, 'settings'> = {
-  theme: oneOf('light', 'dark'),
+  theme: oneOf('light', 'dark', 'system'),
   pins: arrayOf(text),
   profiles: (value) =>
     Array.isArray(value) &&
@@ -383,8 +383,14 @@ export function usePreferences() {
   return [prefs, update] as const;
 }
 
+export function resolveTheme(theme: Theme): 'light' | 'dark' {
+  if (theme !== 'system') return theme;
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
 export function applyTheme(theme: Theme): void {
-  document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.theme = resolveTheme(theme);
+  document.documentElement.dataset.themePreference = theme;
   try {
     localStorage.setItem(themeKey, theme);
   } catch {
@@ -397,9 +403,11 @@ export function readTheme(): Theme {
     const raw = localStorage.getItem(storeKey);
     if (raw) {
       const parsed = JSON.parse(raw) as { theme?: unknown };
-      if (parsed.theme === 'dark' || parsed.theme === 'light') return parsed.theme;
+      if (parsed.theme === 'dark' || parsed.theme === 'light' || parsed.theme === 'system')
+        return parsed.theme;
     }
-    return localStorage.getItem(themeKey) === 'dark' ? 'dark' : 'light';
+    const stored = localStorage.getItem(themeKey);
+    return stored === 'dark' || stored === 'system' ? stored : 'light';
   } catch {
     return 'light';
   }

@@ -1,4 +1,13 @@
-import { ChevronDown, Lock, MessageSquare, PanelRight, Pencil, Plus } from 'lucide-react';
+import {
+  ChevronDown,
+  Download,
+  FileJson,
+  Lock,
+  MessageSquare,
+  PanelRight,
+  Pencil,
+  Plus,
+} from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { localSessionToken } from './api';
 import { AgentsPage, MemoryPage } from './components/Capabilities';
@@ -18,6 +27,7 @@ import { SettingsPage } from './components/pages/SettingsPage';
 import type { Json } from './contracts';
 import { applyTheme, makeId, usePreferences } from './preferences';
 import { currentRoute, isOverlayRoute, pageTitles, type Route } from './routes';
+import { downloadText, safeFilename, sessionJson, sessionMarkdown } from './transcript';
 import { WorkspaceStore, type PendingAttachment } from './workspaceStore';
 
 function categoryPayloads(
@@ -92,7 +102,14 @@ export function App() {
     [prefs.settings.notifications],
   );
 
-  useEffect(() => applyTheme(prefs.theme), [prefs.theme]);
+  useEffect(() => {
+    applyTheme(prefs.theme);
+    if (prefs.theme !== 'system') return;
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const sync = () => applyTheme('system');
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, [prefs.theme]);
 
   useEffect(() => {
     document.documentElement.style.setProperty('--ui-scale', String(prefs.settings.uiScale / 100));
@@ -138,7 +155,10 @@ export function App() {
         skipConfigSync.current = true;
         updatePrefs((current) => ({
           ...current,
-          theme: appearance.theme === 'dark' ? 'dark' : 'light',
+          theme:
+            appearance.theme === 'dark' || appearance.theme === 'system'
+              ? appearance.theme
+              : 'light',
           hud: typeof appearance.hud === 'boolean' ? appearance.hud : current.hud,
           pins: Array.isArray(shortcuts.pins) ? (shortcuts.pins as string[]) : current.pins,
           profiles:
@@ -264,8 +284,33 @@ export function App() {
   }, []);
 
   const toggleTheme = useCallback(() => {
-    updatePrefs((current) => ({ ...current, theme: current.theme === 'dark' ? 'light' : 'dark' }));
+    updatePrefs((current) => ({
+      ...current,
+      theme: current.theme === 'light' ? 'dark' : current.theme === 'dark' ? 'system' : 'light',
+    }));
   }, [updatePrefs]);
+
+  const exportCurrent = useCallback(
+    (format: 'md' | 'json') => {
+      const { history: session, artifacts } = store.snapshot();
+      if (!session) return;
+      if (format === 'md') {
+        downloadText(
+          `${safeFilename(session.title)}.md`,
+          'text/markdown',
+          sessionMarkdown(session, artifacts),
+        );
+      } else {
+        downloadText(
+          `${safeFilename(session.title)}.json`,
+          'application/json',
+          sessionJson(session, artifacts),
+        );
+      }
+      notify(format === 'md' ? '已导出 Markdown' : '已导出 JSON', 'success');
+    },
+    [notify, store],
+  );
 
   const togglePin = useCallback(
     (id: string) => {
@@ -454,6 +499,30 @@ export function App() {
                         <Pencil aria-hidden="true" /> 重命名对话
                       </button>
                     )}
+                    {state.history && (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setTitleMenuOpen(false);
+                            exportCurrent('md');
+                          }}
+                        >
+                          <Download aria-hidden="true" /> 导出为 Markdown
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setTitleMenuOpen(false);
+                            exportCurrent('json');
+                          }}
+                        >
+                          <FileJson aria-hidden="true" /> 导出为 JSON
+                        </button>
+                      </>
+                    )}
                     {state.sessions.slice(0, 8).map((session) => (
                       <button
                         key={session.id}
@@ -619,6 +688,7 @@ export function App() {
         onOpenSession={openSession}
         onToggleTheme={toggleTheme}
         onToggleDetails={() => setDetailsOpen((open) => !open)}
+        onExport={exportCurrent}
       />
 
       <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />

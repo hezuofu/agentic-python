@@ -36,23 +36,30 @@ import type {
 } from './contracts';
 import { readEvents } from './sse';
 
+export type ModelProvider = 'chat_completions' | 'anthropic' | 'responses';
+
 export interface ModelDetail {
   id: string;
   name: string;
+  model?: string;
   base_url: string;
   params: Record<string, Json>;
   is_default: boolean;
   enabled: boolean;
   has_key: boolean;
+  provider: ModelProvider;
+  capabilities: Record<string, boolean>;
 }
 
 export interface ModelPayload {
   name: string;
+  model?: string;
   base_url: string;
   api_key?: string;
   params: Record<string, Json>;
   is_default: boolean;
   enabled: boolean;
+  provider?: ModelProvider;
 }
 
 export class ApiError extends Error {

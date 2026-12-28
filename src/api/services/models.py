@@ -9,21 +9,19 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from agentic.models import ChatCompletionsHTTPModel
+from agentic.models import (
+    PROVIDER_PARAMS,
+    AnthropicMessagesModel,
+    ChatCompletionsModel,
+    Model,
+    ProviderKind,
+    ResponsesModel,
+    capabilities_for,
+)
+from agentic.models.spec import validate_provider_params
+from agentic.models.wire import validate_base_url
 from api.schemas.capabilities import ModelView
 from api.services.secrets import SecretError, decrypt_secret, encrypt_secret
-
-_PARAMS = frozenset(
-    {
-        "timeout",
-        "max_response_bytes",
-        "extra_headers",
-        "temperature",
-        "max_tokens",
-        "extra_body",
-        "provider_name",
-    }
-)
 
 
 class ModelStoreError(Exception):
@@ -37,11 +35,13 @@ class ModelStoreError(Exception):
 class ModelRecord:
     id: str
     name: str
+    model: str
     base_url: str
     api_key_enc: bytes | None
     params: dict[str, Any]
     is_default: bool
     enabled: bool
+    provider: str = ProviderKind.CHAT_COMPLETIONS.value
 
 
 def _encrypt(plain: str) -> bytes:
@@ -68,19 +68,39 @@ class ModelStore:
             id TEXT PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL,
             api_key_enc BLOB, params TEXT NOT NULL DEFAULT '{}',
             is_default INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
+            provider TEXT NOT NULL DEFAULT 'chat_completions',
+            model TEXT NOT NULL,
             UNIQUE (name))""")
+        if not {"provider", "model"} <= self._columns(db):
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                columns = self._columns(db)
+                if "provider" not in columns:
+                    db.execute(
+                        "ALTER TABLE models ADD COLUMN provider TEXT NOT NULL"
+                        " DEFAULT 'chat_completions'"
+                    )
+                if "model" not in columns:
+                    db.execute("ALTER TABLE models ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+                    db.execute("UPDATE models SET model=name")
         return db
+
+    @staticmethod
+    def _columns(db: sqlite3.Connection) -> set[str]:
+        return {row["name"] for row in db.execute("PRAGMA table_info(models)")}
 
     @staticmethod
     def _row(row: sqlite3.Row) -> ModelRecord:
         return ModelRecord(
             id=row["id"],
             name=row["name"],
+            model=row["model"],
             base_url=row["base_url"],
             api_key_enc=row["api_key_enc"],
             params=json.loads(row["params"]),
             is_default=bool(row["is_default"]),
             enabled=bool(row["enabled"]),
+            provider=row["provider"],
         )
 
     def seed_from_env(self) -> None:
@@ -95,38 +115,60 @@ class ModelStore:
             for part in os.getenv("AGENT_MODEL_ALTERNATIVES", "").split(",")
             if part.strip()
         ]
-        params: dict[str, Any] = {}
-        for key in ("timeout", "max_response_bytes", "temperature", "max_tokens", "provider_name"):
-            env_name = f"AGENT_MODEL_{key.upper()}"
-            raw = os.getenv(env_name, "").strip()
-            if not raw:
-                continue
-            if key == "provider_name":
-                params[key] = raw
-            else:
-                params[key] = float(raw) if key in {"timeout", "temperature"} else int(raw)
         with closing(self._connect()) as db, db:
             if db.execute("SELECT 1 FROM models LIMIT 1").fetchone():
                 return
+            provider = os.getenv("AGENT_MODEL_PROVIDER", "").strip()
+            try:
+                kind = ProviderKind(provider) if provider else ProviderKind.CHAT_COMPLETIONS
+            except ValueError:
+                raise ModelStoreError("invalid_provider", 500) from None
+            params = self._seed_params(kind)
+            try:
+                base_url = validate_base_url(base_url)
+            except ValueError:
+                raise ModelStoreError("invalid_model", 500) from None
             for index, name in enumerate(dict.fromkeys([primary, *alternatives])):
                 db.execute(
                     "INSERT INTO models"
-                    " (id, name, base_url, api_key_enc, params, is_default, enabled)"
-                    " VALUES (?, ?, ?, ?, ?, ?, 1)",
+                    " (id, name, model, base_url, api_key_enc, params,"
+                    " is_default, enabled, provider)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)",
                     (
                         uuid4().hex,
+                        name,
                         name,
                         base_url,
                         _encrypt(api_key),
                         json.dumps(params),
                         int(index == 0),
+                        kind.value,
                     ),
                 )
+
+    @staticmethod
+    def _seed_params(kind: ProviderKind) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        try:
+            for key in sorted(PROVIDER_PARAMS[kind.value] - {"extra_body", "extra_headers"}):
+                raw = os.getenv(f"AGENT_MODEL_{key.upper()}", "").strip()
+                if not raw:
+                    continue
+                if key in {"timeout", "temperature"}:
+                    params[key] = float(raw)
+                elif key in {"max_tokens", "max_output_tokens", "max_response_bytes"}:
+                    params[key] = int(raw)
+                else:
+                    params[key] = raw
+            validate_provider_params(kind, params)
+        except ValueError:
+            raise ModelStoreError("invalid_params", 500) from None
+        return params
 
     def list(self) -> list[ModelView]:
         with closing(self._connect()) as db:
             rows = db.execute(
-                "SELECT name, is_default FROM models WHERE enabled=1"
+                "SELECT name, is_default, provider FROM models WHERE enabled=1"
                 " ORDER BY is_default DESC, rowid"
             ).fetchall()
         return [ModelView(name=row["name"], default=bool(row["is_default"])) for row in rows]
@@ -147,16 +189,19 @@ class ModelStore:
             {
                 "id": row["id"],
                 "name": row["name"],
+                "model": row["model"],
                 "base_url": row["base_url"],
                 "params": json.loads(row["params"]),
                 "is_default": bool(row["is_default"]),
                 "enabled": bool(row["enabled"]),
                 "has_key": row["api_key_enc"] is not None,
+                "provider": row["provider"],
+                "capabilities": capabilities_for(row["provider"]),
             }
             for row in rows
         ]
 
-    def build_model(self, name: str | None = None) -> ChatCompletionsHTTPModel:
+    def build_model(self, name: str | None = None) -> Model:
         with closing(self._connect()) as db:
             if name is None:
                 row = db.execute(
@@ -171,24 +216,59 @@ class ModelStore:
         record = self._row(row)
         if record.api_key_enc is None:
             raise ModelStoreError("model_key_missing", 422)
-        params = {key: value for key, value in record.params.items() if key in _PARAMS}
-        return ChatCompletionsHTTPModel(
-            base_url=record.base_url,
-            api_key=_decrypt(record.api_key_enc),
-            model=record.name,
+        try:
+            kind = ProviderKind(record.provider)
+        except ValueError:
+            raise ModelStoreError("invalid_provider", 500) from None
+        params = {
+            key: value for key, value in record.params.items() if key in PROVIDER_PARAMS[kind.value]
+        }
+        key = _decrypt(record.api_key_enc)
+        base_url = record.base_url.rstrip("/")
+        if kind is ProviderKind.ANTHROPIC:
+            return AnthropicMessagesModel(
+                base_url=base_url,
+                api_key=key,
+                model=record.model,
+                max_tokens=params.pop("max_tokens", 4096),
+                **params,
+            )
+        if kind is ProviderKind.RESPONSES:
+            return ResponsesModel(
+                base_url=base_url,
+                api_key=key,
+                model=record.model,
+                **params,
+            )
+        return ChatCompletionsModel(
+            base_url=base_url,
+            api_key=key,
+            model=record.model,
             **params,
         )
 
     def upsert(self, payload: dict[str, Any], *, model_id: str | None = None) -> dict[str, Any]:
-        name = str(payload.get("name", "")).strip()
-        base_url = str(payload.get("base_url", "")).strip()
+        raw_name = payload.get("name")
+        raw_url = payload.get("base_url")
+        model = payload.get("model")
         api_key = payload.get("api_key")
-        params = payload.get("params") or {}
+        params = payload.get("params", {})
         is_default = bool(payload.get("is_default", False))
         enabled = bool(payload.get("enabled", True))
-        if not name or len(name) > 200 or not base_url.startswith(("https://", "http://")):
+        provider = payload.get("provider")
+        if not isinstance(raw_name, str) or not 1 <= len(name := raw_name.strip()) <= 200:
             raise ModelStoreError("invalid_model", 422)
-        if not isinstance(params, dict) or set(params) - _PARAMS:
+        if "model" in payload:
+            if not isinstance(model, str) or not 1 <= len(model := model.strip()) <= 200:
+                raise ModelStoreError("invalid_model", 422)
+        if not isinstance(raw_url, str):
+            raise ModelStoreError("invalid_model", 422)
+        base_url = raw_url.strip()
+        try:
+            validate_base_url(base_url)
+        except ValueError:
+            raise ModelStoreError("invalid_model", 422) from None
+        if not isinstance(params, dict):
             raise ModelStoreError("invalid_params", 422)
         if api_key is not None and not isinstance(api_key, str):
             raise ModelStoreError("invalid_model_key", 422)
@@ -203,6 +283,26 @@ class ModelStore:
                 raise ModelStoreError("model_not_found", 404)
             if existing is not None and base_url != existing["base_url"] and not api_key:
                 raise ModelStoreError("model_key_required_for_new_endpoint", 422)
+            selected = (
+                provider
+                if provider is not None
+                else (
+                    existing["provider"]
+                    if existing is not None
+                    else ProviderKind.CHAT_COMPLETIONS.value
+                )
+            )
+            try:
+                kind = ProviderKind(str(selected))
+            except ValueError:
+                raise ModelStoreError("invalid_provider", 422) from None
+            try:
+                validate_provider_params(kind, params)
+                serialized_params = json.dumps(params, ensure_ascii=False, allow_nan=False)
+            except (TypeError, ValueError):
+                raise ModelStoreError("invalid_params", 422) from None
+            if model is None:
+                model = existing["model"] if existing is not None else name
             key_blob = (
                 _encrypt(api_key) if api_key else (existing["api_key_enc"] if existing else None)
             )
@@ -212,15 +312,17 @@ class ModelStore:
                 db.execute("UPDATE models SET is_default=0")
             if existing is not None:
                 db.execute(
-                    "UPDATE models SET name=?, base_url=?, api_key_enc=?, params=?,"
-                    " is_default=?, enabled=? WHERE id=?",
+                    "UPDATE models SET name=?, model=?, base_url=?, api_key_enc=?, params=?,"
+                    " is_default=?, enabled=?, provider=? WHERE id=?",
                     (
                         name,
+                        model,
                         base_url,
                         key_blob,
-                        json.dumps(params, ensure_ascii=False),
+                        serialized_params,
                         int(is_default),
                         int(enabled),
+                        kind.value,
                         model_id,
                     ),
                 )
@@ -229,16 +331,19 @@ class ModelStore:
                 saved_id = uuid4().hex
                 db.execute(
                     "INSERT INTO models"
-                    " (id, name, base_url, api_key_enc, params, is_default, enabled)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    " (id, name, model, base_url, api_key_enc, params,"
+                    " is_default, enabled, provider)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         saved_id,
                         name,
+                        model,
                         base_url,
                         key_blob,
-                        json.dumps(params, ensure_ascii=False),
+                        serialized_params,
                         int(is_default),
                         int(enabled),
+                        kind.value,
                     ),
                 )
         return next(item for item in self.details() if item["id"] == saved_id)
