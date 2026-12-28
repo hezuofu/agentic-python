@@ -1,5 +1,6 @@
 import { ApiError, WorkspaceApi } from './api';
 import type { ApprovalMode } from './preferences';
+import { broadcast, closeSync, subscribeSync, type SyncMessage } from './sync';
 import type {
   AgentInfo,
   AgentTaskSpec,
@@ -112,6 +113,7 @@ export class WorkspaceStore {
   private poll?: AbortController;
   private timer?: number;
   private taskRefresh = 0;
+  private stopSync?: () => void;
 
   snapshot = () => this.state;
 
@@ -194,17 +196,65 @@ export class WorkspaceStore {
     this.timer = window.setInterval(() => {
       void this.refreshTasks().catch(() => {});
     }, 5000);
+    this.stopSync?.();
+    this.stopSync = subscribeSync((message) => this.applySync(message));
   }
 
   lock() {
     localStorage.removeItem('agentic.token');
     sessionStorage.setItem('agentic.locked', '1');
+    this.stopSync?.();
+    this.stopSync = undefined;
+    closeSync();
     this.api.close();
     window.clearInterval(this.timer);
     location.reload();
   }
 
   private epoch = 0;
+  private sessionRefresh = 0;
+
+  /**
+   * Other tabs keep their own view of the workspace; structural changes arrive
+   * here so a rename, delete or new session does not look like data loss there.
+   */
+  private applySync(message: SyncMessage) {
+    if (!this.state.ready) return;
+    if (message.kind === 'session-renamed') {
+      const { sessions, history } = this.state;
+      this.set({
+        sessions: sessions.map((session) =>
+          session.id === message.id ? { ...session, title: message.title } : session,
+        ),
+        history: history?.id === message.id ? { ...history, title: message.title } : history,
+      });
+      return;
+    }
+    if (message.kind === 'session-deleted') {
+      if (this.state.history?.id === message.id) {
+        sessionStorage.removeItem('agentic.session');
+        this.startNewChat();
+      }
+      this.set({ sessions: this.state.sessions.filter(({ id }) => id !== message.id) });
+      return;
+    }
+    if (message.kind === 'projects') {
+      void this.refreshProjects().catch(() => {});
+      return;
+    }
+    if (!message.projectId || message.projectId === this.state.projectId) {
+      void this.refreshSessions().catch(() => {});
+    }
+  }
+
+  /** Active and archived sessions share one list; rows read `session.archived`. */
+  private async loadSessions(projectId: string) {
+    const [active, archived] = await Promise.all([
+      this.api.sessions(projectId, 'active'),
+      this.api.sessions(projectId, 'archived'),
+    ]);
+    return [...active, ...archived];
+  }
 
   private resetSelection() {
     this.epoch += 1;
@@ -228,7 +278,7 @@ export class WorkspaceStore {
   async openSearchResult({ id, project_id }: Session) {
     const epoch = this.epoch;
     const [sessions, history, versions] = await Promise.all([
-      this.api.sessions(project_id),
+      this.loadSessions(project_id),
       this.api.history(id),
       this.api.versions(id),
     ]);
@@ -255,20 +305,18 @@ export class WorkspaceStore {
   }
 
   async openProject(id?: string, restoreChat = true) {
-    const sessions = id ? await this.api.sessions(id) : [];
+    const sessions = id ? await this.loadSessions(id) : [];
     this.set({ projectId: id, sessions });
     if (id) sessionStorage.setItem('agentic.project', id);
-    const preferred = sessions.find(
-      (item) => item.id === sessionStorage.getItem('agentic.session'),
-    );
-    await this.openSession(restoreChat ? (preferred?.id ?? sessions[0]?.id) : undefined);
+    const live = sessions.filter((session) => !session.archived);
+    const preferred = live.find((item) => item.id === sessionStorage.getItem('agentic.session'));
+    await this.openSession(restoreChat ? (preferred?.id ?? live[0]?.id) : undefined);
   }
 
   async returnToSession() {
-    const preferred = this.state.sessions.find(
-      (item) => item.id === sessionStorage.getItem('agentic.session'),
-    );
-    await this.openSession(preferred?.id ?? this.state.sessions[0]?.id);
+    const live = this.state.sessions.filter((session) => !session.archived);
+    const preferred = live.find((item) => item.id === sessionStorage.getItem('agentic.session'));
+    await this.openSession(preferred?.id ?? live[0]?.id);
   }
 
   async createProject(title: string) {
@@ -281,8 +329,58 @@ export class WorkspaceStore {
     const id = this.state.projectId;
     if (!id) return;
     const session = await this.api.createSession(id, title);
-    this.set({ sessions: await this.api.sessions(id) });
+    this.set({ sessions: await this.loadSessions(id) });
+    broadcast({ kind: 'sessions', projectId: id });
     await this.openSession(session.id, true);
+  }
+
+  async refreshProjects() {
+    const projects = await this.api.projects();
+    const current = this.state.projectId;
+    if (!current || projects.some((project) => project.id === current)) {
+      this.set({ projects });
+      return;
+    }
+    this.set({ projects });
+    await this.openProject(projects[0]?.id);
+  }
+
+  async renameProject(id: string, title: string) {
+    const updated = await this.api.renameProject(id, title);
+    this.set({
+      projects: this.state.projects.map((project) =>
+        project.id === id ? { ...project, title: updated.title } : project,
+      ),
+    });
+    broadcast({ kind: 'projects' });
+  }
+
+  async deleteProject(id: string) {
+    await this.api.deleteProject(id);
+    broadcast({ kind: 'projects' });
+    const remaining = this.state.projects.filter((project) => project.id !== id);
+    this.set({ projects: remaining });
+    if (this.state.projectId !== id) return;
+    sessionStorage.removeItem('agentic.project');
+    this.set({ sessions: [] });
+    this.startNewChat();
+    await this.openProject(remaining[0]?.id);
+  }
+
+  async archiveSession(id: string, archived: boolean) {
+    const updated = await this.api.patchSession(id, { archived });
+    const { sessions, history } = this.state;
+    this.set({
+      sessions: sessions.map((session) =>
+        session.id === id ? { ...session, archived: updated.archived } : session,
+      ),
+      history: history?.id === id ? { ...history, archived: updated.archived } : history,
+    });
+    broadcast({ kind: 'sessions', projectId: updated.project_id });
+    if (archived && history?.id === id) {
+      const live = this.state.sessions.find((session) => !session.archived);
+      await this.openSession(live?.id);
+    }
   }
 
   async sendMessage(text: string, mode: 'execute' | 'plan_only' | 'background') {
@@ -313,6 +411,7 @@ export class WorkspaceStore {
       ),
       history: history?.id === id ? { ...history, title: updated.title } : history,
     });
+    broadcast({ kind: 'session-renamed', id, title: updated.title });
   }
 
   async deleteSession(id: string) {
@@ -321,6 +420,7 @@ export class WorkspaceStore {
     const { history, sessions } = this.state;
     const remaining = sessions.filter((session) => session.id !== id);
     this.set({ sessions: remaining });
+    broadcast({ kind: 'session-deleted', id });
     if (history?.id === id) {
       sessionStorage.removeItem('agentic.session');
       this.startNewChat();
@@ -383,7 +483,8 @@ export class WorkspaceStore {
       turn !== undefined && run
         ? await this.api.branchStep(history.id, run, turn, title)
         : await this.api.branch(history.id, version, title);
-    this.set({ sessions: await this.api.sessions(session.project_id) });
+    this.set({ sessions: await this.loadSessions(session.project_id) });
+    broadcast({ kind: 'sessions', projectId: session.project_id });
     await this.openSession(session.id);
     if (turn !== undefined) await this.execute({ mode: 'continue', session_id: session.id });
   }
@@ -393,14 +494,21 @@ export class WorkspaceStore {
     if (!history) return;
     const title = `${history.title.slice(0, 180)} · 分支`;
     const branch = await this.api.branch(history.id, history.version, title, index);
-    this.set({ sessions: await this.api.sessions(branch.project_id) });
+    this.set({ sessions: await this.loadSessions(branch.project_id) });
+    broadcast({ kind: 'sessions', projectId: branch.project_id });
     await this.openSession(branch.id);
     await this.execute({ mode: 'execute', input, session_id: branch.id });
   }
 
   async refreshSessions() {
     const id = this.state.projectId;
-    if (id) this.set({ sessions: await this.api.sessions(id) });
+    if (!id) return;
+    const request = ++this.sessionRefresh;
+    const epoch = this.epoch;
+    const sessions = await this.loadSessions(id);
+    if (request === this.sessionRefresh && epoch === this.epoch && id === this.state.projectId) {
+      this.set({ sessions });
+    }
   }
 
   async refreshTasks() {
@@ -767,6 +875,7 @@ export class WorkspaceStore {
             if (this.state.history?.id === history.id) {
               await this.refreshSession(history.id, true);
             }
+            broadcast({ kind: 'sessions', projectId: history.project_id });
           }
           return;
         } else if (name === 'error') {

@@ -1,6 +1,6 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Path, Response
+from fastapi import APIRouter, Depends, Path, Query, Response
 
 from agentic.tenancy import TenantPrincipal
 from api.dependencies import PrincipalDependency
@@ -8,6 +8,7 @@ from api.schemas.workspace import (
     BranchRequest,
     ProjectView,
     SessionHistory,
+    SessionPatch,
     SessionSearchPage,
     SessionSearchRequest,
     SessionVersion,
@@ -34,9 +35,28 @@ def workspace_router(store: WorkspaceStore, identity: PrincipalDependency) -> AP
     ):
         return store.projects(principal, body.title)
 
+    @router.patch("/projects/{project_id}", response_model=ProjectView)
+    def rename_project(
+        project_id: ResourceId,
+        body: TitleRequest,
+        principal: Annotated[TenantPrincipal, Depends(identity)],
+    ):
+        return store.rename_project(principal, project_id, body.title)
+
+    @router.delete("/projects/{project_id}", status_code=204)
+    def delete_project(
+        project_id: ResourceId, principal: Annotated[TenantPrincipal, Depends(identity)]
+    ):
+        store.delete_project(principal, project_id)
+        return Response(status_code=204)
+
     @router.get("/projects/{project_id}/sessions", response_model=list[SessionView])
-    def sessions(project_id: ResourceId, principal: Annotated[TenantPrincipal, Depends(identity)]):
-        return store.sessions(principal, project_id)
+    def sessions(
+        project_id: ResourceId,
+        principal: Annotated[TenantPrincipal, Depends(identity)],
+        archived: Annotated[Literal["active", "archived", "all"], Query()] = "active",
+    ):
+        return store.sessions(principal, project_id, view=archived)
 
     @router.post("/projects/{project_id}/sessions", status_code=201, response_model=SessionView)
     def create_session(
@@ -57,12 +77,12 @@ def workspace_router(store: WorkspaceStore, identity: PrincipalDependency) -> AP
         return store.history(principal, session_id)
 
     @router.patch("/sessions/{session_id}", response_model=SessionView)
-    def rename_session(
+    def update_session(
         session_id: ResourceId,
-        body: TitleRequest,
+        body: SessionPatch,
         principal: Annotated[TenantPrincipal, Depends(identity)],
     ) -> SessionView:
-        return store.rename_session(principal, session_id, body.title)
+        return store.update_session(principal, session_id, title=body.title, archived=body.archived)
 
     @router.get("/sessions/{session_id}/versions", response_model=list[SessionVersion])
     def versions(session_id: ResourceId, principal: Annotated[TenantPrincipal, Depends(identity)]):

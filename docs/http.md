@@ -158,9 +158,10 @@ storage services. JSON request and response contracts appear in `/openapi.json`.
 
 | Workflow | HTTP contract |
 | --- | --- |
-| Projects and sessions | `GET/POST /v1/projects` and `GET/POST /v1/projects/{project_id}/sessions`. Pass `session_id` to either chat endpoint. |
+| Projects and sessions | `GET/POST /v1/projects` and `GET/POST /v1/projects/{project_id}/sessions`. Pass `session_id` to either chat endpoint. Session listing accepts `archived=active\|archived\|all` (default `active`) and sorts by `updated_at`, newest first. |
 | History and branching | `GET/DELETE /v1/sessions/{id}`, `GET /v1/sessions/{id}/versions`, and `POST /v1/sessions/{id}/branch` with `title` and `version`. |
-| Rename conversation | `PATCH /v1/sessions/{id}` with `title` (1–200 characters after trimming). Only the owner can rename it. Existing messages, runs, and versions are unchanged. |
+| Rename or archive a conversation | `PATCH /v1/sessions/{id}` with `title` (1–200 characters after trimming) and/or `archived`. Send at least one field. Only the owner can patch it. Existing messages, runs, and versions are unchanged. |
+| Rename or delete a project | `PATCH /v1/projects/{id}` with `title`, and `DELETE /v1/projects/{id}`. Deleting a project also removes its sessions, versions, and run links. |
 | Conversation search | `POST /v1/sessions/search` with `query` and optional `limit` (1–50, default 20) and `offset` (default 0). |
 | Step checkpoints | `GET /v1/sessions/{id}/runs/{run_id}/steps` and `POST .../steps/{turn}/branch` with `title`. Submit `mode: "continue"` and the new `session_id` to either chat endpoint to continue from that step. |
 | Plan and execute | Submit `mode: "plan_only"` to receive `output.steps`. Edit the steps and submit them as `plan.steps` in execute mode. Planning skips tool discovery and does not commit session history. |
@@ -172,10 +173,12 @@ storage services. JSON request and response contracts appear in `/openapi.json`.
 Conversation search matches titles and plain-text user or assistant messages in
 the latest saved version, across projects owned by the authenticated tenant
 and subject. Matching is case-insensitive and literal; `%` and `_` are not
-wildcards. Results contain session metadata and `project_title`, not message
-bodies. Use `next_offset` from the response to request another page, or stop
-when it is `null`. Results are newest-created first; concurrent inserts or
-deletions can shift offsets.
+wildcards. Each hit carries session metadata, `project_title`, and the location
+of the first matching message: `message_index` (the position in the saved
+history) plus a short `excerpt` with surrounding context. Both are `null` when
+only the title matched. Use `next_offset` from the response to request another
+page, or stop when it is `null`. Results are newest-created first; concurrent
+inserts or deletions can shift offsets.
 
 Managed sessions and artifacts are scoped to a tenant and subject. For a managed
 run, the same subject needs the approval grant to resume and commit the turn. If
@@ -217,7 +220,22 @@ directory. Automatic approval from settings applies only to the first
 foreground execution of a new chat; it does not apply to background tasks or
 subsequent runs. Importing settings always resets the default to manual approval.
 Use the conversation menu beside the title to rename the current conversation.
-The new title is saved on the server and appears in history and search.
+The new title is saved on the server and appears in history and search. The menu
+is split into three blocks — a new chat action, the current conversation's
+actions, and recent conversations that show the owning project and mark the open
+one with a check. It behaves like a popover: Escape or a click outside closes it
+and returns focus to the trigger, and the arrow keys move between items. Sidebar
+rows also archive and restore conversations; archived chats leave the project
+groups and collect in a dedicated 已归档 group, and the list can be regrouped by
+project or by time bucket (今天 / 昨天 / 近 7 天 / 近 30 天 / 更早). The sidebar
+footer renames or deletes the selected project, which removes its sessions,
+versions and run links. Search hits carry the matching message index, so opening
+one lands on that message with the keyword highlighted in the find bar.
+
+Once an open chat holds five or more questions, the sidebar lists them under a
+collapsible 本对话 block; picking one scrolls that message to the top and marks
+it briefly. The block is folded away for short chats, and its open/closed state
+persists in `agentic.sidebar.outline`.
 
 The web client is a three-column workspace: a sidebar with search, projects,
 chat history, scheduled tasks and capability screens (`#/schedules`,
@@ -311,3 +329,32 @@ initially sets both names to the same value.
 
 The service validates parameters against the selected protocol and rejects
 invalid configurations with `422` without updating the saved model.
+
+## Workspace Files and Git
+
+`WorkspaceFiles` exposes a read-only view of one server directory so the
+inspector can browse files and inspect pending Git changes. The root is
+`AGENTIC_WORKSPACE_ROOT`, or `<server state>/workspace_files` when unset. It is
+not the per-run `workdir`; runs keep writing wherever their tools point.
+Only the configured workspace operator can use these endpoints. Custom app
+factories must set both `authenticate` and `workspace_operator` when enabling
+`workspace_files`.
+
+```http
+GET /v1/workspace/tree?path=notes
+GET /v1/workspace/file?path=notes/todo.txt
+GET /v1/workspace/git/status
+GET /v1/workspace/git/diff?path=README.md&scope=unstaged
+```
+
+`tree` lists one directory level, directories first, hides `.git`, and stops at
+400 entries with `truncated=true`. `file` returns `media: "text"` plus the
+decoded body, or `media: "binary"`; reads clip at 200 KB. `scope` is `all`
+(`git diff HEAD`), `staged` (`--cached`), or `unstaged` (worktree); a single
+untracked file renders as an all-additions diff and diffs clip at 200 KB.
+
+Every path goes through the same guard: no `..` or backslash segments, and the
+resolved target must stay under the root, so `invalid_path`, `not_a_file`, and
+`not_a_directory` return `400`, while missing paths return `404`. Errors use
+`{"code": ...}`. `is_repo` is only true when the root itself is the repository
+toplevel, so a root nested inside another checkout does not leak its history.

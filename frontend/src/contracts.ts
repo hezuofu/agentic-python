@@ -6,9 +6,18 @@ export interface Project {
 export interface Session extends Project {
   project_id: string;
   version: number;
+  updated_at: number;
+  archived: boolean;
 }
+export interface SessionPatch {
+  title?: string;
+  archived?: boolean;
+}
+export type SessionView = 'active' | 'archived' | 'all';
 export interface SessionSearchHit extends Session {
   project_title: string;
+  message_index: number | null;
+  excerpt: string | null;
 }
 export interface SessionSearchPage {
   items: SessionSearchHit[];
@@ -195,6 +204,7 @@ export interface Task {
   status: 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
   revision: number;
   result: Result | RunError | null;
+  session_id?: string | null;
 }
 interface Activity {
   run_started: { run_id: string };
@@ -286,4 +296,44 @@ export interface SchedulePayload {
   model?: string | null;
   trigger: ScheduleTrigger;
   enabled?: boolean;
+}
+
+export type FileKind = 'file' | 'dir';
+export interface FileEntry {
+  path: string;
+  name: string;
+  kind: FileKind;
+  size: number | null;
+  modified: number | null;
+}
+export interface FileTree {
+  path: string;
+  entries: FileEntry[];
+  truncated: boolean;
+}
+export interface FileContent {
+  path: string;
+  size: number;
+  media: 'text' | 'binary';
+  text: string | null;
+  truncated: boolean;
+}
+export type GitChangeStatus = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked';
+export interface GitChange {
+  path: string;
+  status: GitChangeStatus;
+  staged: boolean;
+}
+export interface GitStatus {
+  is_repo: boolean;
+  branch: string | null;
+  changes: GitChange[];
+}
+export type GitDiffScope = 'all' | 'staged' | 'unstaged';
+export interface GitDiff {
+  is_repo: boolean;
+  path: string | null;
+  scope: GitDiffScope;
+  diff: string;
+  truncated: boolean;
 }

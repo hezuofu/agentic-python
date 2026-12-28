@@ -2,12 +2,30 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
+from typing_extensions import Self
 
 
 class TitleRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
+class SessionPatch(BaseModel):
+    """Either field may be sent alone; at least one must be present."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    title: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+        | None
+    ) = None
+    archived: bool | None = None
+
+    @model_validator(mode="after")
+    def not_empty(self) -> Self:
+        if self.title is None and self.archived is None:
+            raise ValueError("At least one of title or archived is required")
+        return self
 
 
 class BranchRequest(TitleRequest):
@@ -25,6 +43,8 @@ class SessionView(BaseModel):
     project_id: str
     title: str
     version: int
+    updated_at: float
+    archived: bool
 
 
 class SessionSearchRequest(BaseModel):
@@ -36,6 +56,8 @@ class SessionSearchRequest(BaseModel):
 
 class SessionSearchHit(SessionView):
     project_title: str
+    message_index: int | None = None
+    excerpt: str | None = None
 
 
 class SessionSearchPage(BaseModel):

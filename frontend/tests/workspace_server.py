@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -30,6 +31,7 @@ from api.services.schedules import ScheduleService
 from api.services.storage import default_registry
 from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceStore
+from api.services.workspace_files import WorkspaceFiles
 
 
 @function_tool(needs_approval=True)
@@ -40,6 +42,31 @@ def record(value: str) -> str:
 @function_tool
 def write_file(path: str, content: str) -> dict:
     return {"path": path, "content": content}
+
+
+def seed_workspace(root: Path) -> None:
+    """Create a small demo workspace with one committed and one pending change."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "notes").mkdir(exist_ok=True)
+    readme = root / "README.md"
+    if not readme.exists():
+        readme.write_text("# Demo workspace\n", encoding="utf-8")
+    (root / "notes" / "todo.txt").write_text("整理周报\n", encoding="utf-8")
+    if (root / ".git").exists():
+        return
+    git = ["git", "-c", "user.name=demo", "-c", "user.email=demo@example.com"]
+    try:
+        subprocess.run([*git, "init"], cwd=root, check=True, capture_output=True, timeout=20)
+        subprocess.run(
+            [*git, "add", "README.md"], cwd=root, check=True, capture_output=True, timeout=20
+        )
+        subprocess.run(
+            [*git, "commit", "-m", "seed"], cwd=root, check=True, capture_output=True, timeout=20
+        )
+    except (OSError, subprocess.SubprocessError):  # pragma: no cover - depends on the host
+        return
+    readme.write_text("# Demo workspace\n\n这是本地演示改动。\n", encoding="utf-8")
+    (root / "draft.txt").write_text("草稿内容\n", encoding="utf-8")
 
 
 class TestModel:
@@ -61,6 +88,29 @@ class TestModel:
             return ModelResponse(text='{"steps":["Draft a reply"]}')
         if last == "review this":
             return ModelResponse(tool_calls=[ToolCall("record", {"value": "recorded"}, "1")])
+        if "build page" in last:
+            return ModelResponse(
+                tool_calls=[
+                    ToolCall(
+                        "write_file",
+                        {
+                            "path": "index.html",
+                            "content": "<!doctype html><html><body><h1>沙箱页面</h1></body></html>",
+                        },
+                        "1",
+                    )
+                ]
+            )
+        if "build table" in last:
+            return ModelResponse(
+                tool_calls=[
+                    ToolCall(
+                        "write_file",
+                        {"path": "rows.csv", "content": "name,qty\n铅笔,3\n笔记本,1\n"},
+                        "1",
+                    )
+                ]
+            )
         return ModelResponse(text=f"echo: {last}", usage={"input_tokens": 4, "output_tokens": 3})
 
     async def stream(self, messages, tools, *, system):
@@ -71,6 +121,8 @@ class TestModel:
 
 
 def app_for(root: Path):
+    files_root = root / "workspace_files"
+    seed_workspace(files_root)
     user = TenantPrincipal(
         "local",
         "operator",
@@ -168,6 +220,7 @@ def app_for(root: Path):
                 user if (tenant, subject) == (user.tenant_id, user.subject) else None
             ),
         ),
+        workspace_files=WorkspaceFiles(files_root),
     )
 
     @app.get("/v1/local-session")

@@ -111,12 +111,16 @@ async def test_rename_session_preserves_history_and_isolates_accounts(workspace)
         assert (await http.get(path)).json() == before
         updated = await http.patch(path, json={"title": "  New title  "})
         assert updated.status_code == 200, updated.text
-        assert updated.json() == {
-            k: v for k, v in (before | {"title": "New title"}).items() if k != "history"
-        }
+        after = updated.json()
+        assert after["title"] == "New title"
+        assert after["updated_at"] >= before["updated_at"]
+        for field in ("id", "project_id", "version", "archived"):
+            assert after[field] == before[field]
 
     async with client(make_app()) as http:
-        assert (await http.get(path)).json() == before | {"title": "New title"}
+        reloaded = (await http.get(path)).json()
+        assert reloaded["title"] == "New title"
+        assert reloaded["history"] == before["history"]
         matches = await http.post("/v1/sessions/search", json={"query": "new title"})
         assert [item["id"] for item in matches.json()["items"]] == [session_id]
         old = await http.post("/v1/sessions/search", json={"query": "old title"})
@@ -170,6 +174,122 @@ async def test_session_search_rejects_invalid_input_and_requires_authentication(
             assert (await http.post(path, json={"query": "chat", **invalid})).status_code == 422
         response = await http.post(path, json={"query": "chat"}, headers={"Authorization": ""})
         assert response.status_code == 401
+
+
+async def test_session_search_exposes_message_index_and_excerpt(workspace):
+    make_app, _ = workspace
+    async with client(make_app()) as http:
+        session_id = await create_session(http, title="Plain title")
+        await http.post("/v1/chat", json={"session_id": session_id, "input": "first"})
+        await http.post("/v1/chat", json={"session_id": session_id, "input": "the needle 42"})
+        hits = await http.post("/v1/sessions/search", json={"query": "needle"})
+        (hit,) = hits.json()["items"]
+        assert hit["id"] == session_id
+        assert hit["message_index"] == 2
+        assert "needle 42" in hit["excerpt"]
+        title_hits = await http.post("/v1/sessions/search", json={"query": "plain title"})
+        (title_hit,) = title_hits.json()["items"]
+        assert title_hit["message_index"] is None
+        assert title_hit["excerpt"] is None
+
+
+async def test_sessions_can_be_archived_and_filtered(workspace):
+    make_app, _ = workspace
+    app = make_app()
+    async with client(app) as http, client(app, "other") as other:
+        project = (await http.post("/v1/projects", json={"title": "P"})).json()
+        first = await http.post(f"/v1/projects/{project['id']}/sessions", json={"title": "A"})
+        second = await http.post(f"/v1/projects/{project['id']}/sessions", json={"title": "B"})
+        first_id, second_id = first.json()["id"], second.json()["id"]
+        path = f"/v1/projects/{project['id']}/sessions"
+        assert [item["id"] for item in (await http.get(path)).json()] == [second_id, first_id]
+
+        archived = await http.patch(f"/v1/sessions/{first_id}", json={"archived": True})
+        assert archived.status_code == 200, archived.text
+        assert archived.json()["archived"] is True
+        assert (
+            await other.patch(f"/v1/sessions/{first_id}", json={"archived": True})
+        ).status_code == 404
+        assert [item["id"] for item in (await http.get(path)).json()] == [second_id]
+        assert [
+            item["id"] for item in (await http.get(path, params={"archived": "archived"})).json()
+        ] == [first_id]
+        assert [
+            item["id"] for item in (await http.get(path, params={"archived": "all"})).json()
+        ] == [
+            second_id,
+            first_id,
+        ]
+        assert (await http.get(path, params={"archived": "bogus"})).status_code == 422
+
+        # Writing a message un-archives nothing, but bumps the sort order.
+        await http.post("/v1/chat", json={"session_id": first_id, "input": "again"})
+        assert [item["id"] for item in (await http.get(path)).json()] == [second_id]
+        restored = await http.patch(f"/v1/sessions/{first_id}", json={"archived": False})
+        assert restored.json()["archived"] is False
+        assert [item["id"] for item in (await http.get(path)).json()] == [first_id, second_id]
+        for invalid in ({}, {"archived": "yes"}, {"title": "x", "extra": 1}):
+            assert (await http.patch(f"/v1/sessions/{first_id}", json=invalid)).status_code == 422
+
+
+async def test_projects_rename_and_delete_cascade(workspace):
+    make_app, _ = workspace
+    app = make_app()
+    async with client(app) as http, client(app, "other") as other:
+        project = (await http.post("/v1/projects", json={"title": "Draft"})).json()
+        session_id = (
+            await http.post(f"/v1/projects/{project['id']}/sessions", json={"title": "Chat"})
+        ).json()["id"]
+        await http.post("/v1/chat", json={"session_id": session_id, "input": "hello"})
+        path = f"/v1/projects/{project['id']}"
+        for outsider in (other,):
+            assert (await outsider.patch(path, json={"title": "X"})).status_code == 404
+            assert (await outsider.delete(path)).status_code == 404
+        for invalid in ("   ", 7, "a" * 201):
+            assert (await http.patch(path, json={"title": invalid})).status_code == 422
+
+        renamed = await http.patch(path, json={"title": "  Renamed  "})
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json() == {"id": project["id"], "title": "Renamed"}
+        assert [item["id"] for item in (await http.get("/v1/projects")).json()] == [project["id"]]
+
+    async with client(make_app()) as http:
+        assert (await http.delete(path)).status_code == 204
+        assert (await http.get("/v1/projects")).json() == []
+        assert (await http.get(f"/v1/sessions/{session_id}")).status_code == 404
+        assert (await http.get(f"{path}/sessions")).status_code == 404
+        assert (await http.post("/v1/sessions/search", json={"query": "hello"})).json()[
+            "items"
+        ] == []
+
+
+async def test_legacy_workspace_database_is_migrated(tmp_path):
+    import sqlite3
+
+    from api.services.workspace import WorkspaceStore
+
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as db:
+        db.executescript(
+            """
+            CREATE TABLE workspace_projects (id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                tenant TEXT NOT NULL, subject TEXT NOT NULL);
+            CREATE TABLE workspace_sessions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
+                title TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE workspace_versions (session_id TEXT NOT NULL, version INTEGER NOT NULL,
+                parent INTEGER, history TEXT NOT NULL, PRIMARY KEY (session_id, version));
+            INSERT INTO workspace_projects VALUES ('p1', 'Legacy', 'tenant', 'owner');
+            INSERT INTO workspace_sessions VALUES ('s1', 'p1', 'Old chat', 0);
+            INSERT INTO workspace_versions VALUES ('s1', 0, NULL, '[]');
+            """
+        )
+
+    store = WorkspaceStore(path)
+    principal = TenantPrincipal("tenant", "owner", {"chat": ()}, True)
+    (session,) = store.sessions(principal, "p1")
+    assert session.id == "s1" and session.archived is False and session.updated_at > 0
+    assert [item.id for item in store.sessions(principal, "p1", view="archived")] == []
+    assert store.update_session(principal, "s1", archived=True).archived is True
 
 
 async def task_state(http, path, status):

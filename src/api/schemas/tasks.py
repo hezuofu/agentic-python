@@ -13,3 +13,4 @@ class TaskView(BaseModel):
     status: JobStatus
     revision: int
     result: JobResult | None
+    session_id: str | None = None

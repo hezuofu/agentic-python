@@ -2,12 +2,14 @@ import {
   Command,
   Download,
   FileJson,
+  Keyboard,
   MessageSquare,
   Monitor,
   Moon,
   PanelRight,
   Pin,
   Plus,
+  Search,
   Sun,
   type LucideIcon,
 } from 'lucide-react';
@@ -40,6 +42,8 @@ export function CommandPalette({
   onToggleTheme,
   onToggleDetails,
   onExport,
+  onFind,
+  onShortcuts,
 }: {
   open: boolean;
   state: ReturnType<WorkspaceStore['snapshot']>;
@@ -53,6 +57,8 @@ export function CommandPalette({
   onToggleTheme: () => void;
   onToggleDetails: () => void;
   onExport: (format: 'md' | 'json') => void;
+  onFind: () => void;
+  onShortcuts: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -88,6 +94,17 @@ export function CommandPalette({
         icon: theme === 'light' ? Moon : theme === 'dark' ? Monitor : Sun,
         run: onToggleTheme,
       },
+      {
+        id: 'shortcuts',
+        group: '操作',
+        label: '键盘快捷键',
+        shortcut: '?',
+        icon: Keyboard,
+        run: () => {
+          onShortcuts();
+          onClose();
+        },
+      },
     ];
     if (state.ready && state.history) {
       actions.push({
@@ -99,6 +116,14 @@ export function CommandPalette({
         run: onToggleDetails,
       });
       actions.push(
+        {
+          id: 'session-find',
+          group: '操作',
+          label: '在对话中查找',
+          shortcut: 'Ctrl F',
+          icon: Search,
+          run: onFind,
+        },
         {
           id: 'export-markdown',
           group: '操作',
@@ -157,6 +182,8 @@ export function CommandPalette({
     onToggleTheme,
     onToggleDetails,
     onExport,
+    onFind,
+    onShortcuts,
     onClose,
   ]);
 

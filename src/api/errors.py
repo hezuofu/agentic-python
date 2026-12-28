@@ -19,6 +19,7 @@ from api.schemas.chat import (
 )
 from api.services.capabilities import CapabilityError
 from api.services.workspace import WorkspaceError
+from api.services.workspace_files import FilesError
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,10 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(CapabilityError)
     async def capability_error(request: Request, exc: CapabilityError) -> JSONResponse:
+        return JSONResponse({"code": exc.code}, exc.status, headers={"Cache-Control": "no-store"})
+
+    @app.exception_handler(FilesError)
+    async def files_error(request: Request, exc: FilesError) -> JSONResponse:
         return JSONResponse({"code": exc.code}, exc.status, headers={"Cache-Control": "no-store"})
 
     @app.exception_handler(_ChatAccessError)

@@ -22,6 +22,7 @@ from api.services.schedules import ScheduleService
 from api.services.storage import default_registry
 from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceStore
+from api.services.workspace_files import WorkspaceFiles
 
 _WEB_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
@@ -113,6 +114,9 @@ def create_server() -> FastAPI:
         storage_registry=registry,
         knowledge_service=knowledge_service,
         schedule_service=schedule_service,
+        workspace_files=WorkspaceFiles(
+            os.environ.get("AGENTIC_WORKSPACE_ROOT", "").strip() or str(root / "workspace_files")
+        ),
     )
     frontend = _WEB_DIST
     index = frontend / "index.html"

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -66,7 +67,28 @@ class WorkspaceStore:
             db.execute("""CREATE TABLE IF NOT EXISTS workspace_step_branches (
                 session_id TEXT PRIMARY KEY REFERENCES workspace_sessions(id) ON DELETE CASCADE,
                 agent TEXT NOT NULL)""")
+            self._migrate_sessions(db)
             yield db
+
+    @staticmethod
+    def _migrate_sessions(db: sqlite3.Connection) -> None:
+        """Add the columns that older databases lack, then backfill their timestamps."""
+        columns = {str(row["name"]) for row in db.execute("PRAGMA table_info(workspace_sessions)")}
+        added = False
+        if "updated_at" not in columns:
+            db.execute(
+                "ALTER TABLE workspace_sessions ADD COLUMN updated_at REAL NOT NULL DEFAULT 0"
+            )
+            added = True
+        if "archived" not in columns:
+            db.execute(
+                "ALTER TABLE workspace_sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
+            )
+        if added:
+            db.execute(
+                "UPDATE workspace_sessions SET updated_at=CAST(strftime('%s','now') AS REAL) "
+                "WHERE updated_at=0"
+            )
 
     def bind_run(self, principal: TenantPrincipal, run_id: str, key: str, version: int) -> None:
         with self._db() as db:
@@ -138,41 +160,81 @@ class WorkspaceStore:
             return ProjectView(id=key, title=title)
 
     @overload
-    def sessions(self, principal: TenantPrincipal, project_id: str) -> list[SessionView]: ...
-
-    @overload
     def sessions(self, principal: TenantPrincipal, project_id: str, title: str) -> SessionView: ...
 
+    @overload
     def sessions(
-        self, principal: TenantPrincipal, project_id: str, title: str | None = None
+        self,
+        principal: TenantPrincipal,
+        project_id: str,
+        title: None = None,
+        *,
+        view: str = "active",
+    ) -> list[SessionView]: ...
+
+    def sessions(
+        self,
+        principal: TenantPrincipal,
+        project_id: str,
+        title: str | None = None,
+        *,
+        view: str = "active",
     ) -> list[SessionView] | SessionView:
         with self._db() as db:
             self._project(db, principal, project_id)
-            if title is None:
-                return [
-                    SessionView.model_validate(dict(row))
-                    for row in db.execute(
-                        "SELECT * FROM workspace_sessions WHERE project_id=? "
-                        "ORDER BY rowid DESC LIMIT 100",
-                        (project_id,),
-                    )
-                ]
-            return self._create_session(db, project_id, title, "[]")
+            if title is not None:
+                return self._create_session(db, project_id, title, "[]")
+            sql = "SELECT * FROM workspace_sessions WHERE project_id=?"
+            if view == "active":
+                sql += " AND archived=0"
+            elif view == "archived":
+                sql += " AND archived=1"
+            sql += " ORDER BY updated_at DESC, rowid DESC LIMIT 100"
+            return [SessionView.model_validate(dict(row)) for row in db.execute(sql, (project_id,))]
 
     def session(self, principal: TenantPrincipal, key: str) -> SessionView:
         with self._db() as db:
             return SessionView.model_validate(dict(self._session(db, principal, key)))
 
-    def rename_session(self, principal: TenantPrincipal, key: str, title: str) -> SessionView:
+    def update_session(
+        self,
+        principal: TenantPrincipal,
+        key: str,
+        *,
+        title: str | None = None,
+        archived: bool | None = None,
+    ) -> SessionView:
+        assignments = []
+        params: list[object] = []
+        if title is not None:
+            assignments.extend(["title=?", "updated_at=?"])
+            params.extend([title, time.time()])
+        if archived is not None:
+            assignments.append("archived=?")
+            params.append(1 if archived else 0)
         with self._db() as db:
-            result = db.execute(
-                "UPDATE workspace_sessions SET title=? WHERE id=? AND project_id IN ("
-                "SELECT id FROM workspace_projects WHERE tenant=? AND subject=?)",
-                (title, key, principal.tenant_id, principal.subject),
+            self._session(db, principal, key)
+            db.execute(
+                f"UPDATE workspace_sessions SET {', '.join(assignments)} WHERE id=?",
+                (*params, key),
             )
-            if not result.rowcount:
-                raise WorkspaceError("session_not_found", 404)
             return SessionView.model_validate(dict(self._session(db, principal, key)))
+
+    def rename_project(self, principal: TenantPrincipal, key: str, title: str) -> ProjectView:
+        with self._db() as db:
+            self._project(db, principal, key)
+            db.execute("UPDATE workspace_projects SET title=? WHERE id=?", (title, key))
+            return ProjectView(id=key, title=title)
+
+    def delete_project(self, principal: TenantPrincipal, key: str) -> None:
+        with self._db() as db:
+            self._project(db, principal, key)
+            db.execute(
+                "DELETE FROM workspace_run_sessions WHERE session_id IN "
+                "(SELECT id FROM workspace_sessions WHERE project_id=?)",
+                (key,),
+            )
+            db.execute("DELETE FROM workspace_projects WHERE id=?", (key,))
 
     def search_sessions(
         self, principal: TenantPrincipal, query: str, *, limit: int, offset: int
@@ -200,19 +262,60 @@ class WorkspaceStore:
                     "offset": offset,
                 },
             ).fetchall()
-        return SessionSearchPage(
-            items=[SessionSearchHit.model_validate(dict(row)) for row in rows[:limit]],
-            next_offset=offset + limit if len(rows) > limit else None,
+            return SessionSearchPage(
+                items=[self._search_hit(db, row, query) for row in rows[:limit]],
+                next_offset=offset + limit if len(rows) > limit else None,
+            )
+
+    @staticmethod
+    def _excerpt(history: str, needle: str) -> tuple[int | None, str | None]:
+        """Locate the first user/assistant message that contains the needle."""
+        try:
+            messages = json.loads(history)
+        except ValueError:
+            return None, None
+        if not isinstance(messages, list):
+            return None, None
+        for index, message in enumerate(messages):
+            if not isinstance(message, dict) or message.get("role") not in ("user", "assistant"):
+                continue
+            content = message.get("content")
+            if not isinstance(content, str):
+                continue
+            position = content.casefold().find(needle)
+            if position < 0:
+                continue
+            start = max(0, position - 40)
+            end = min(len(content), position + len(needle) + 40)
+            snippet = content[start:end].replace("\n", " ").strip()
+            if start or end < len(content):
+                snippet = f"…{snippet}…"
+            return index, snippet
+        return None, None
+
+    @classmethod
+    def _search_hit(cls, db: sqlite3.Connection, row: sqlite3.Row, query: str) -> SessionSearchHit:
+        data = dict(row)
+        index, excerpt = cls._excerpt(
+            cls._history(db, data["id"], data["version"]), query.casefold()
         )
+        return SessionSearchHit.model_validate({**data, "message_index": index, "excerpt": excerpt})
 
     @staticmethod
     def _create_session(
         db: sqlite3.Connection, project_id: str, title: str, history: str
     ) -> SessionView:
         key = uuid4().hex
-        db.execute("INSERT INTO workspace_sessions VALUES (?, ?, ?, 0)", (key, project_id, title))
+        stamp = time.time()
+        db.execute(
+            "INSERT INTO workspace_sessions (id, project_id, title, version, updated_at, archived) "
+            "VALUES (?, ?, ?, 0, ?, 0)",
+            (key, project_id, title, stamp),
+        )
         db.execute("INSERT INTO workspace_versions VALUES (?, 0, NULL, ?)", (key, history))
-        return SessionView(id=key, project_id=project_id, title=title, version=0)
+        return SessionView(
+            id=key, project_id=project_id, title=title, version=0, updated_at=stamp, archived=False
+        )
 
     @staticmethod
     def _history(db: sqlite3.Connection, key: str, version: int) -> str:
@@ -350,8 +453,9 @@ class WorkspaceStore:
         with self._db() as db:
             self._session(db, principal, key)
             cursor = db.execute(
-                "UPDATE workspace_sessions SET version=version+1 WHERE id=? AND version=?",
-                (key, version),
+                "UPDATE workspace_sessions SET version=version+1, updated_at=? "
+                "WHERE id=? AND version=?",
+                (time.time(), key, version),
             )
             if cursor.rowcount != 1:
                 raise WorkspaceError("session_conflict", 409)

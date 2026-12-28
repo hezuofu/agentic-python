@@ -7,6 +7,7 @@ import {
   type Preferences,
   type Settings as SettingsData,
 } from '../../preferences';
+import { shortcutGroups } from '../../shortcuts';
 import type { WorkspaceStore } from '../../workspaceStore';
 import { ListRow, Overlay, SectionHeading } from '../Overlay';
 import { ModelsManager } from './ModelsPage';
@@ -21,14 +22,9 @@ const sections: { id: Section; label: string }[] = [
   { id: 'data', label: '数据' },
 ];
 
-const shortcuts = [
-  { action: '打开命令面板', keys: 'Ctrl / ⌘ + K' },
-  { action: '新建对话', keys: 'Ctrl / ⌘ + Shift + N' },
-  { action: '打开设置', keys: 'Ctrl / ⌘ + ,' },
-  { action: '切换运行详情', keys: 'Ctrl / ⌘ + J' },
-  { action: '切换深色主题', keys: 'Ctrl / ⌘ + Shift + D' },
-  { action: '关闭最上层浮层', keys: 'Esc' },
-];
+const shortcuts = shortcutGroups.flatMap((group) =>
+  group.items.map((item) => ({ action: item.action, keys: item.keys, group: group.title })),
+);
 
 export function SettingsPage({
   prefs,

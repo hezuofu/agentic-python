@@ -14,7 +14,7 @@ export function SessionSearch({
   query: string;
   store: WorkspaceStore;
   busy: boolean;
-  onOpen: () => void;
+  onOpen: (query: string, message?: number) => void;
 }) {
   const [offset, setOffset] = useState(0);
   const [attempt, setAttempt] = useState(0);
@@ -68,7 +68,7 @@ export function SessionSearch({
                 void store
                   .action(() => store.openSearchResult(item))
                   .then((opened) => {
-                    if (opened) onOpen();
+                    if (opened) onOpen(query, item.message_index ?? undefined);
                   })
               }
             >
@@ -76,6 +76,7 @@ export function SessionSearch({
               <span>
                 {item.title}
                 <small className="search-project">{item.project_title}</small>
+                {item.excerpt && <small className="search-excerpt">{item.excerpt}</small>}
               </span>
             </button>
           </li>

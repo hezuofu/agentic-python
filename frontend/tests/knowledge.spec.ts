@@ -114,7 +114,7 @@ test('collects task artifacts, saves them and adds knowledge docs to a chat', as
 
   await page.getByRole('link', { name: '知识库', exact: true }).click();
   await page.getByRole('button', { name: '来自任务' }).click();
-  await expect(page.locator('.knowledge-task-group')).toContainText('output.txt');
+  await expect(page.locator('.knowledge-task-group', { hasText: 'output.txt' })).toBeVisible();
   await page.getByRole('button', { name: '保存到知识库 output.txt' }).last().click();
   await expect(page.getByText(/已保存到知识库：/)).toBeVisible();
 

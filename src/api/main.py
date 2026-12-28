@@ -26,6 +26,7 @@ from api.routers.knowledge import knowledge_router
 from api.routers.models import models_router
 from api.routers.schedules import schedules_router
 from api.routers.workspace import workspace_router
+from api.routers.workspace_files import workspace_files_router
 from api.services.artifacts import ArtifactStore
 from api.services.capabilities import (
     AgentBrowser,
@@ -44,6 +45,7 @@ from api.services.schedules import ScheduleService
 from api.services.storage import StorageRegistry
 from api.services.task_store import SQLiteTaskStore
 from api.services.workspace import WorkspaceStore
+from api.services.workspace_files import WorkspaceFiles
 
 
 def create_app(
@@ -74,6 +76,7 @@ def create_app(
     storage_registry: StorageRegistry | None = None,
     knowledge_service: KnowledgeService | None = None,
     schedule_service: ScheduleService | None = None,
+    workspace_files: WorkspaceFiles | None = None,
 ) -> FastAPI:
     """Wire the HTTP service. The runtime factory must create a fresh runtime per run."""
     if authenticate is None and tenant_runtime_factory is not None:
@@ -114,8 +117,11 @@ def create_app(
         raise ValueError("Scheduled tasks require authentication")
     if knowledge_service is not None and authenticate is None:
         raise ValueError("Knowledge base requires authentication")
+    if workspace_files is not None and authenticate is None:
+        raise ValueError("Workspace files require authentication")
     if workspace_operator is None and any(
-        store is not None for store in (config_store, model_store, plugin_catalog, mcp_servers)
+        store is not None
+        for store in (config_store, model_store, plugin_catalog, mcp_servers, workspace_files)
     ):
         raise ValueError("Workspace management requires an explicit workspace operator")
     if model_store is not None:
@@ -194,6 +200,8 @@ def create_app(
     operator = None
     if workspace_operator is not None:
         operator = operator_dependency(identity, workspace_operator)
+        if workspace_files is not None:
+            app.include_router(workspace_files_router(workspace_files, operator))
         if config_store is not None:
             app.include_router(config_router(config_store, operator))
         if model_store is not None:

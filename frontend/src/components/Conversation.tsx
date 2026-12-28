@@ -11,7 +11,9 @@ import {
   Download,
   FileText,
   Folder,
+  History,
   Image as ImageIcon,
+  LibraryBig,
   Loader2,
   MessageSquare,
   Mic,
@@ -23,12 +25,14 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
 import {
   isValidElement,
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -40,7 +44,10 @@ import {
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Artifact, HistoryMessage, Json, ToolCallRecord } from '../contracts';
+import { highlight } from '../highlight';
+import { addPrompt, loadPrompts, removePrompt } from '../prompts';
 import { display, type TraceStep, type WorkspaceStore } from '../workspaceStore';
+import { TranscriptFind } from './FindBar';
 
 type State = ReturnType<WorkspaceStore['snapshot']>;
 type Mode = 'execute' | 'plan_only' | 'background';
@@ -186,6 +193,7 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
   const text = nodeText(children).replace(/\n$/, '');
   const language = /language-([\w+#.-]+)/.exec(className ?? '')?.[1] ?? '';
   const lines = text ? text.split('\n').length : 0;
+  const tokens = useMemo(() => highlight(text, language), [text, language]);
   const collapsible = lines > collapseAfterLines;
   const [expanded, setExpanded] = useState(!collapsible);
   const [result, setResult] = useState<'copied' | 'failed'>();
@@ -237,7 +245,17 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
         </div>
       </div>
       <pre className={collapsible && !expanded ? 'code-clamped' : undefined}>
-        <code className={className}>{text}</code>
+        <code className={className}>
+          {tokens.map((token, index) =>
+            token.cls ? (
+              <span className={`tok tok-${token.cls}`} key={index}>
+                {token.text}
+              </span>
+            ) : (
+              token.text
+            ),
+          )}
+        </code>
       </pre>
       <span className="sr-only" aria-live="polite">
         {result === 'failed' ? '无法复制代码，请手动选取文本' : ''}
@@ -257,7 +275,7 @@ type Entry =
       index: number;
       raw: string;
     }
-  | { kind: 'assistant'; text: string; tools: ToolEntry[] };
+  | { kind: 'assistant'; text: string; tools: ToolEntry[]; index: number };
 
 function parseUserMessage(raw: string, index: number): Extract<Entry, { kind: 'user' }> {
   let rest = raw;
@@ -300,7 +318,7 @@ export function parseThread(messages: HistoryMessage[]): Entry[] {
       calls.forEach((call, index) => {
         if (call.id) open.set(call.id, tools[index]);
       });
-      entries.push({ kind: 'assistant', text: textOf(message.content), tools });
+      entries.push({ kind: 'assistant', text: textOf(message.content), tools, index });
     } else if (message.role === 'tool') {
       const result = textOf(message.content);
       const hit = message.tool_call_id ? open.get(message.tool_call_id) : undefined;
@@ -310,6 +328,7 @@ export function parseThread(messages: HistoryMessage[]): Entry[] {
           kind: 'assistant',
           text: '',
           tools: [{ call: { name: message.name ?? 'tool' }, result }],
+          index,
         });
     }
   }
@@ -505,8 +524,9 @@ function Composer({
   const { models, model, autoApprove, workdir } = state;
   const [attachments, setAttachments] = useState<AttachmentDraft[]>([]);
   const [fileNote, setFileNote] = useState('');
-  const [menu, setMenu] = useState<'model' | 'permission' | 'workdir' | null>(null);
+  const [menu, setMenu] = useState<'model' | 'permission' | 'workdir' | 'prompts' | null>(null);
   const [workdirDraft, setWorkdirDraft] = useState('');
+  const [prompts, setPrompts] = useState(loadPrompts);
   const [listening, setListening] = useState(false);
   const [voiceNote, setVoiceNote] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -940,6 +960,69 @@ function Composer({
               </div>
             )}
           </div>
+          <div className="tool-menu">
+            <button
+              type="button"
+              className="tool-btn"
+              aria-label="提示词模板"
+              aria-haspopup="menu"
+              aria-expanded={menu === 'prompts'}
+              disabled={blocked}
+              onClick={() => setMenu(menu === 'prompts' ? null : 'prompts')}
+            >
+              <LibraryBig />
+              <span className="tool-label">模板</span>
+              <ChevronDown />
+            </button>
+            {menu === 'prompts' && (
+              <div
+                className="tool-popover tool-popover-wide prompt-popover"
+                role="menu"
+                aria-label="提示词模板"
+              >
+                {prompts.map((item) => (
+                  <div className="prompt-row" key={item.id}>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="tool-option stacked"
+                      onClick={() => {
+                        setText(item.text);
+                        setMenu(null);
+                        form.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus();
+                      }}
+                    >
+                      <span>
+                        <strong>{item.title}</strong>
+                        <small>{item.text.trim().replace(/\s+/g, ' ').slice(0, 46)}</small>
+                      </span>
+                    </button>
+                    {!item.builtin && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={`删除模板 ${item.title}`}
+                        aria-label={`删除模板 ${item.title}`}
+                        onClick={() => setPrompts(removePrompt(item.id))}
+                      >
+                        <Trash2 aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <div className="tool-popover-actions">
+                  <button
+                    type="button"
+                    className="tool-secondary"
+                    disabled={!text.trim()}
+                    onClick={() => setPrompts(addPrompt(text.trim().slice(0, 16), text))}
+                  >
+                    把当前输入存为模板
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
           <button
             type="submit"
             value="plan_only"
@@ -1253,15 +1336,33 @@ export function Conversation({
   store,
   onSend,
   onOpenArtifact,
+  findOpen,
+  onFindOpen,
+  onFindClose,
+  findSeed,
 }: {
   state: State;
   store: WorkspaceStore;
   onSend?: (text: string, mode: Mode) => Promise<boolean>;
   onOpenArtifact?: (id: string) => void;
+  findOpen?: boolean;
+  onFindOpen?: () => void;
+  onFindClose?: () => void;
+  findSeed?: { text: string; seq: number; message?: number };
 }) {
   const { history, run, draft, task, busy } = state;
   const [message, setMessage] = useState('');
   const [awayFromLatest, setAwayFromLatest] = useState(false);
+  const [ownFind, setOwnFind] = useState(false);
+  const findVisible = findOpen ?? ownFind;
+  const openFind = useCallback(() => {
+    if (onFindOpen) onFindOpen();
+    else setOwnFind(true);
+  }, [onFindOpen]);
+  const closeFind = useCallback(() => {
+    if (onFindClose) onFindClose();
+    else setOwnFind(false);
+  }, [onFindClose]);
   const scroll = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const follow = useRef(true);
@@ -1279,6 +1380,10 @@ export function Conversation({
     }
     return undefined;
   };
+  const latestVersion = state.versions.reduce((max, item) => Math.max(max, item.version), 0);
+  const viewingOld = Boolean(
+    history && state.version !== undefined && latestVersion > state.version,
+  );
   const liveVisible = Boolean(
     run &&
     (run.trace.length ||
@@ -1293,6 +1398,22 @@ export function Conversation({
     const panel = scroll.current;
     if (panel && follow.current) panel.scrollTop = panel.scrollHeight;
   }, [history, run, draft]);
+
+  useEffect(() => {
+    if (isHome) return;
+    const shortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        openFind();
+      }
+    };
+    document.addEventListener('keydown', shortcut);
+    return () => document.removeEventListener('keydown', shortcut);
+  }, [isHome, openFind]);
+
+  useEffect(() => {
+    closeFind();
+  }, [history?.id, closeFind]);
 
   const composer = onSend ? (
     <Composer
@@ -1360,7 +1481,33 @@ export function Conversation({
   }
 
   return (
-    <section className="conversation" aria-label="对话">
+    <section
+      className="conversation"
+      aria-label="对话"
+      data-index={indexItems.length >= 5 ? 'true' : 'false'}
+    >
+      {viewingOld && (
+        <div className="version-banner" role="status">
+          <History aria-hidden="true" />
+          <span>
+            正在查看历史版本 v{state.version}，最新为 v{latestVersion}
+          </span>
+          <button
+            type="button"
+            className="chip-btn"
+            onClick={() => void store.action(() => store.inspectVersion(latestVersion, true))}
+          >
+            回到最新
+          </button>
+        </div>
+      )}
+      <TranscriptFind
+        open={findVisible}
+        onClose={closeFind}
+        containerRef={scroll}
+        revision={`${history?.id ?? ''}:${entries.length}:${state.version ?? 1}`}
+        seed={findSeed}
+      />
       <div
         className="thread-scroll"
         tabIndex={-1}
@@ -1380,7 +1527,7 @@ export function Conversation({
           )}
           {entries.map((entry, index) =>
             entry.kind === 'user' ? (
-              <article className="msg user" key={index}>
+              <article className="msg user" key={index} data-message={entry.index}>
                 <div className="msg-body">
                   <div className="bubble user-bubble">
                     {entry.workdir && (
@@ -1447,7 +1594,7 @@ export function Conversation({
                 </div>
               </article>
             ) : (
-              <article className="msg assistant" key={index}>
+              <article className="msg assistant" key={index} data-message={entry.index}>
                 <div className="msg-body">
                   <header className="msg-head">
                     <span className="msg-author">Agentic</span>

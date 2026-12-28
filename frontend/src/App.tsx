@@ -1,14 +1,23 @@
 import {
+  Check,
   ChevronDown,
   Download,
   FileJson,
+  FolderOpen,
   Lock,
   MessageSquare,
   PanelRight,
   Pencil,
   Plus,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import { localSessionToken } from './api';
 import { AgentsPage, MemoryPage } from './components/Capabilities';
 import { CommandPalette } from './components/CommandPalette';
@@ -17,6 +26,7 @@ import { Conversation } from './components/Conversation';
 import { ExtensionsPage } from './components/Extensions';
 import { Inspector } from './components/Inspector';
 import { Sidebar } from './components/Sidebar';
+import { ShortcutsSheet } from './components/ShortcutsSheet';
 import { StatusBar } from './components/StatusBar';
 import { TaskPage } from './components/TaskPage';
 import { Toasts, type ToastItem } from './components/Toast';
@@ -74,6 +84,8 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopCollapsed, setDesktopCollapsed] = useState(false);
   const [titleMenuOpen, setTitleMenuOpen] = useState(false);
+  const titleMenuRef = useRef<HTMLDivElement>(null);
+  const titleTrigger = useRef<HTMLButtonElement>(null);
   const narrow = useSyncExternalStore(subscribeSidebar, narrowSidebar);
   const collapsed = narrow ? !sidebarOpen : desktopCollapsed;
   const drawerOpen = narrow && sidebarOpen && state.ready;
@@ -82,6 +94,15 @@ export function App() {
   const detailsButton = useRef<HTMLButtonElement>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findSeed, setFindSeed] = useState<{
+    text: string;
+    seq: number;
+    message?: number;
+  }>();
+  const openFind = useCallback(() => setFindOpen(true), []);
+  const closeFind = useCallback(() => setFindOpen(false), []);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [chatKey, setChatKey] = useState(0);
@@ -266,6 +287,14 @@ export function App() {
     [store, navigate],
   );
 
+  const quoteFile = useCallback(
+    (file: PendingAttachment) => {
+      addKnowledgeFile(file);
+      notify(`已把「${file.name}」加入输入框`, 'success');
+    },
+    [addKnowledgeFile, notify],
+  );
+
   const openScheduledRun = useCallback(
     (runId: string) => {
       void store
@@ -335,15 +364,83 @@ export function App() {
     [store, showChat],
   );
 
+  /**
+   * The title menu is a popover, so it must behave like one: dismiss on an
+   * outside pointer, close on Escape and hand focus back to its trigger.
+   */
+  useEffect(() => {
+    if (!titleMenuOpen) return;
+    const dismiss = (event: PointerEvent) => {
+      const root = titleMenuRef.current;
+      if (root && !root.contains(event.target as Node)) setTitleMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    return () => document.removeEventListener('pointerdown', dismiss, true);
+  }, [titleMenuOpen]);
+
+  useEffect(() => {
+    if (!titleMenuOpen) return;
+    const first = titleMenuRef.current?.querySelector<HTMLButtonElement>(
+      '[role="menuitem"]:not(:disabled)',
+    );
+    first?.focus();
+  }, [titleMenuOpen]);
+
+  useEffect(() => {
+    if (!titleMenuOpen) return;
+    if (commandOpen || shortcutsOpen || confirmRequest) setTitleMenuOpen(false);
+  }, [commandOpen, shortcutsOpen, confirmRequest, titleMenuOpen]);
+
+  const menuKeys = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
+    if (!keys.includes(event.key)) return;
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+    );
+    if (!items.length) return;
+    event.preventDefault();
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const step = event.key === 'ArrowUp' ? -1 : 1;
+    const target =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? items.length - 1
+          : current < 0
+            ? event.key === 'ArrowUp'
+              ? items.length - 1
+              : 0
+            : (current + step + items.length) % items.length;
+    items[target]?.focus();
+  };
+
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         if (commandOpen) return;
         if (confirmRequest) return;
+        if (titleMenuOpen) {
+          event.preventDefault();
+          setTitleMenuOpen(false);
+          titleTrigger.current?.focus();
+          return;
+        }
+        if (shortcutsOpen) {
+          event.preventDefault();
+          setShortcutsOpen(false);
+          return;
+        }
         if (isOverlayRoute(route)) {
           event.preventDefault();
           closeOverlay();
         }
+        return;
+      }
+      if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+        event.preventDefault();
+        setShortcutsOpen(true);
         return;
       }
       if (confirmRequest || !(event.ctrlKey || event.metaKey)) return;
@@ -378,6 +475,8 @@ export function App() {
     navigate,
     state.history,
     toggleTheme,
+    shortcutsOpen,
+    titleMenuOpen,
   ]);
 
   const send = async (text: string, mode: 'execute' | 'plan_only' | 'background') => {
@@ -430,6 +529,10 @@ export function App() {
         onNavigate={() => setSidebarOpen(false)}
         onNewChat={newChat}
         onSelectSession={showChat}
+        onSearchOpen={(keyword, message) => {
+          setFindSeed({ text: keyword, seq: Date.now(), message });
+          setFindOpen(true);
+        }}
         pinned={prefs.pins}
         onTogglePin={togglePin}
         onConfirm={setConfirmRequest}
@@ -454,53 +557,63 @@ export function App() {
               <span className="brand-name">Agentic</span>
             </a>
           )}
-          <div className="title-slot">
+          <div className="title-slot" ref={titleMenuRef}>
             <h1 className="topbar-title">{titleFor(route, state)}</h1>
             {state.ready && route === 'sessions' && state.sessions.length > 0 && (
               <>
                 <button
+                  ref={titleTrigger}
                   type="button"
                   className="icon-btn icon-xs title-dropdown-trigger"
                   aria-label="会话菜单"
+                  aria-haspopup="menu"
                   aria-expanded={titleMenuOpen}
                   onClick={() => setTitleMenuOpen((open) => !open)}
                 >
                   <ChevronDown aria-hidden="true" />
                 </button>
                 {titleMenuOpen && (
-                  <div className="title-menu" role="menu" aria-label="会话菜单">
+                  <div
+                    className="title-menu"
+                    role="menu"
+                    aria-label="会话菜单"
+                    onKeyDown={menuKeys}
+                  >
                     <button
                       type="button"
                       role="menuitem"
+                      className="title-menu-primary"
                       onClick={() => {
                         setTitleMenuOpen(false);
                         newChat();
                       }}
                     >
                       <Plus aria-hidden="true" /> 新建对话
+                      <kbd>Ctrl ⇧ N</kbd>
                     </button>
                     {state.history && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        disabled={state.busy}
-                        onClick={() => {
-                          const session = state.history;
-                          if (!session) return;
-                          setTitleMenuOpen(false);
-                          setConfirmRequest({
-                            title: '重命名对话',
-                            input: { label: '对话标题', value: session.title, maxLength: 200 },
-                            confirmLabel: '保存',
-                            onConfirm: (title) => store.renameSession(session.id, title),
-                          });
-                        }}
-                      >
-                        <Pencil aria-hidden="true" /> 重命名对话
-                      </button>
-                    )}
-                    {state.history && (
-                      <>
+                      <div className="title-menu-group" role="group" aria-label="当前对话">
+                        <span className="title-menu-caption" aria-hidden="true">
+                          当前对话
+                        </span>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={state.busy}
+                          onClick={() => {
+                            const session = state.history;
+                            if (!session) return;
+                            setTitleMenuOpen(false);
+                            setConfirmRequest({
+                              title: '重命名对话',
+                              input: { label: '对话标题', value: session.title, maxLength: 200 },
+                              confirmLabel: '保存',
+                              onConfirm: (title) => store.renameSession(session.id, title),
+                            });
+                          }}
+                        >
+                          <Pencil aria-hidden="true" /> 重命名对话
+                        </button>
                         <button
                           type="button"
                           role="menuitem"
@@ -521,23 +634,48 @@ export function App() {
                         >
                           <FileJson aria-hidden="true" /> 导出为 JSON
                         </button>
-                      </>
+                      </div>
                     )}
-                    {state.sessions.slice(0, 8).map((session) => (
-                      <button
-                        key={session.id}
-                        type="button"
-                        role="menuitem"
-                        aria-current={state.history?.id === session.id ? 'true' : undefined}
-                        onClick={() => {
-                          setTitleMenuOpen(false);
-                          openSession(session.id);
-                        }}
-                      >
-                        <MessageSquare aria-hidden="true" />
-                        <span>{session.title}</span>
-                      </button>
-                    ))}
+                    <div
+                      className="title-menu-group title-menu-recent"
+                      role="group"
+                      aria-label="最近对话"
+                    >
+                      <span className="title-menu-caption" aria-hidden="true">
+                        最近对话
+                        <span className="title-menu-count">{state.sessions.length}</span>
+                      </span>
+                      <div className="title-menu-list">
+                        {state.sessions.slice(0, 8).map((session) => {
+                          const active = state.history?.id === session.id;
+                          const project =
+                            state.projects.find((item) => item.id === session.project_id)?.title ??
+                            '未命名项目';
+                          return (
+                            <button
+                              key={session.id}
+                              type="button"
+                              role="menuitem"
+                              className="title-menu-session"
+                              aria-current={active ? 'true' : undefined}
+                              onClick={() => {
+                                setTitleMenuOpen(false);
+                                openSession(session.id);
+                              }}
+                            >
+                              <span className="title-menu-session-body">
+                                <span className="title-menu-session-title">{session.title}</span>
+                                <small className="title-menu-session-project">
+                                  <FolderOpen aria-hidden="true" />
+                                  {project}
+                                </small>
+                              </span>
+                              {active && <Check className="title-menu-check" aria-hidden="true" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 )}
               </>
@@ -593,7 +731,15 @@ export function App() {
           data-details={showDetails ? 'open' : 'closed'}
         >
           {!state.ready ? (
-            <Conversation state={state} store={store} onSend={send} />
+            <Conversation
+              state={state}
+              store={store}
+              onSend={send}
+              findOpen={findOpen}
+              onFindOpen={openFind}
+              onFindClose={closeFind}
+              findSeed={findSeed}
+            />
           ) : route === 'sessions' ? (
             <>
               <Conversation
@@ -605,6 +751,10 @@ export function App() {
                   setDetailsOpen(true);
                   setFocusArtifact({ id, seq: Date.now() });
                 }}
+                findOpen={findOpen}
+                onFindOpen={openFind}
+                onFindClose={closeFind}
+                findSeed={findSeed}
               />
               {showDetails && (
                 <Inspector
@@ -612,6 +762,8 @@ export function App() {
                   state={state}
                   store={store}
                   focusArtifact={focusArtifact}
+                  onNotice={(text) => notify(text)}
+                  onUseAttachment={quoteFile}
                   onClose={() => {
                     setDetailsOpen(false);
                     window.requestAnimationFrame(() => detailsButton.current?.focus());
@@ -636,7 +788,13 @@ export function App() {
               onAddToChat={addKnowledgeFile}
             />
           ) : route === 'artifacts' ? (
-            <Inspector state={state} store={store} artifactPage />
+            <Inspector
+              state={state}
+              store={store}
+              artifactPage
+              onNotice={(text) => notify(text)}
+              onUseAttachment={quoteFile}
+            />
           ) : route === 'memory' ? (
             <MemoryPage state={state} store={store} />
           ) : route === 'skills' || route === 'connectors' || route === 'plugins' ? (
@@ -689,7 +847,11 @@ export function App() {
         onToggleTheme={toggleTheme}
         onToggleDetails={() => setDetailsOpen((open) => !open)}
         onExport={exportCurrent}
+        onFind={openFind}
+        onShortcuts={() => setShortcutsOpen(true)}
       />
+
+      <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
       <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
       <Toasts

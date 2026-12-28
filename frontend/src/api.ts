@@ -8,6 +8,11 @@ import type {
   ConnectorServer,
   ConnectorServerPayload,
   Decision,
+  FileContent,
+  FileTree,
+  GitDiff,
+  GitDiffScope,
+  GitStatus,
   History,
   Json,
   KnowledgeDocument,
@@ -29,7 +34,9 @@ import type {
   RunEvent,
   RunStatus,
   Session,
+  SessionPatch,
   SessionSearchPage,
+  SessionView,
   Step,
   Task,
   Version,
@@ -141,8 +148,17 @@ export class WorkspaceApi {
   createProject(title: string) {
     return this.post<Project>('/projects', { title });
   }
-  sessions(id: string) {
-    return this.json<Session[]>(`/projects/${id}/sessions`);
+  renameProject(id: string, title: string) {
+    return this.json<Project>(`/projects/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    });
+  }
+  deleteProject(id: string) {
+    return this.request(`/projects/${id}`, { method: 'DELETE' });
+  }
+  sessions(id: string, view: SessionView = 'active') {
+    return this.json<Session[]>(`/projects/${id}/sessions?archived=${view}`);
   }
   searchSessions(query: string, offset: number, signal: AbortSignal) {
     return this.json<SessionSearchPage>('/sessions/search', {
@@ -162,6 +178,12 @@ export class WorkspaceApi {
     return this.json<Session>(`/sessions/${id}`, {
       method: 'PATCH',
       body: JSON.stringify({ title }),
+    });
+  }
+  patchSession(id: string, patch: SessionPatch) {
+    return this.json<Session>(`/sessions/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
     });
   }
   deleteSession(id: string) {
@@ -231,6 +253,23 @@ export class WorkspaceApi {
   }
   preview(artifact: Artifact) {
     return this.fileContent(artifact.id);
+  }
+
+  workspaceTree(path = '.') {
+    const query = new URLSearchParams({ path });
+    return this.json<FileTree>(`/workspace/tree?${query}`);
+  }
+  workspaceFile(path: string) {
+    const query = new URLSearchParams({ path });
+    return this.json<FileContent>(`/workspace/file?${query}`);
+  }
+  gitStatus() {
+    return this.json<GitStatus>('/workspace/git/status');
+  }
+  gitDiff(path?: string, scope: GitDiffScope = 'all') {
+    const query = new URLSearchParams({ scope });
+    if (path) query.set('path', path);
+    return this.json<GitDiff>(`/workspace/git/diff?${query}`);
   }
 
   knowledgeFolders() {

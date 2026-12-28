@@ -169,7 +169,7 @@ class RunService:
                 status = "cancelled"
             return status, payload
 
-        return self.jobs.submit(principal, execute)
+        return self.jobs.submit(principal, execute, body.session_id)
 
     def job_status(self, principal: TenantPrincipal, run_id: str) -> JobStatus | None:
         try:
