@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from agentic import (
     Agent,
-    ChatCompletionsHTTPModel,
+    ChatCompletionsModel,
     ContextBudget,
     ContextBudgetExceeded,
     JsonOutput,
@@ -31,7 +31,7 @@ class OtherAnswer(BaseModel):
 
 
 def model(**options):
-    return ChatCompletionsHTTPModel(
+    return ChatCompletionsModel(
         base_url="http://localhost", api_key="unused", model="fixture", **options
     )
 
@@ -65,8 +65,8 @@ async def test_native_output_tool_and_repair_turns(monkeypatch, streamed):
         yield json.dumps({"choices": [{"delta": delta, "finish_reason": choice["finish_reason"]}]})
         yield "[DONE]"
 
-    monkeypatch.setattr(ChatCompletionsHTTPModel, "_post", generate)
-    monkeypatch.setattr(ChatCompletionsHTTPModel, "_stream_data", stream)
+    monkeypatch.setattr(ChatCompletionsModel, "_post", generate)
+    monkeypatch.setattr(ChatCompletionsModel, "_stream_data", stream)
 
     @function_tool
     def lookup() -> int:
@@ -108,7 +108,7 @@ async def test_shared_model_keeps_schema_per_run(monkeypatch):
         }[schema.get("title")]
         return {"choices": [{"message": {"content": text}}]}
 
-    monkeypatch.setattr(ChatCompletionsHTTPModel, "_post", generate)
+    monkeypatch.setattr(ChatCompletionsModel, "_post", generate)
     agent = Agent("shared", model=model())
     first, second, plain = await asyncio.gather(
         Runner.run(agent, "first", output_codec=JsonOutput(Answer, native=True)),
@@ -128,7 +128,7 @@ async def test_native_output_accepts_nonstreamed_text_parts(monkeypatch):
         ]
         return {"choices": [{"message": {"content": parts}, "finish_reason": "stop"}]}
 
-    monkeypatch.setattr(ChatCompletionsHTTPModel, "_post", generate)
+    monkeypatch.setattr(ChatCompletionsModel, "_post", generate)
     codec = JsonOutput(OtherAnswer, native=True)
     result = await Runner.run(Agent("native", model=model(), output_codec=codec), "go")
     assert result.final_output == OtherAnswer(total=4)
@@ -157,8 +157,8 @@ async def test_refusal_does_not_enter_format_repair(monkeypatch, mode):
         yield '{"choices":[{"delta":{},"finish_reason":"stop"}]}'
         yield "[DONE]"
 
-    monkeypatch.setattr(ChatCompletionsHTTPModel, "_post", generate)
-    monkeypatch.setattr(ChatCompletionsHTTPModel, "_stream_data", stream)
+    monkeypatch.setattr(ChatCompletionsModel, "_post", generate)
+    monkeypatch.setattr(ChatCompletionsModel, "_stream_data", stream)
     agent = Agent("refuses", model=model(), output_codec=JsonOutput(Answer, native=True))
     with pytest.raises(ModelRefusalError, match="Cannot answer"):
         if mode == "stream":

@@ -6,13 +6,13 @@ when the model endpoint supports strict Chat Completions JSON Schema:
 ```python
 from pydantic import BaseModel
 
-from agentic import Agent, ChatCompletionsHTTPModel, JsonOutput, Runner
+from agentic import Agent, ChatCompletionsModel, JsonOutput, Runner
 
 class Answer(BaseModel):
     total: int
     note: str | None  # Required field; null is allowed.
 
-model = ChatCompletionsHTTPModel.from_env()
+model = ChatCompletionsModel.from_env()
 agent = Agent("calculator", model=model, output_codec=JsonOutput(Answer, native=True))
 result = await Runner.run(agent, "What is 2 + 2?")
 assert result.final_output.total == 4

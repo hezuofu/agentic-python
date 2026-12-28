@@ -8,7 +8,7 @@ import pytest
 from agentic import (
     Agent,
     AgentRuntime,
-    ChatCompletionsHTTPModel,
+    ChatCompletionsModel,
     FallbackModel,
     ModelEndpointError,
     ModelResponse,
@@ -53,7 +53,7 @@ def test_http_model_request_and_response():
     server = _server()
     try:
         _Handler.requests.clear()
-        model = ChatCompletionsHTTPModel(
+        model = ChatCompletionsModel(
             base_url=f"http://127.0.0.1:{server.server_port}/v1",
             api_key="secret",
             model="agnes-test",
@@ -82,10 +82,10 @@ def test_http_model_limits_json_response_bytes(monkeypatch):
         monkeypatch.setenv("X_MODEL", "m")
         expected_size = len(json.dumps(_Handler.response).encode())
         monkeypatch.setenv("X_MAX_RESPONSE_BYTES", str(expected_size))
-        model = ChatCompletionsHTTPModel.from_env(prefix="X_")
+        model = ChatCompletionsModel.from_env(prefix="X_")
         assert asyncio.run(model.generate([Message("user", "hi")])).text == "ok"
         monkeypatch.setenv("X_MAX_RESPONSE_BYTES", str(expected_size - 1))
-        model = ChatCompletionsHTTPModel.from_env(prefix="X_")
+        model = ChatCompletionsModel.from_env(prefix="X_")
         with pytest.raises(ValueError, match="exceeded max_response_bytes"):
             asyncio.run(model.generate([Message("user", "hi")]))
     finally:
@@ -111,7 +111,7 @@ def test_http_model_tool_call_and_env(monkeypatch):
         monkeypatch.setenv("X_BASE_URL", f"http://127.0.0.1:{server.server_port}")
         monkeypatch.setenv("X_API_KEY", "k")
         monkeypatch.setenv("X_MODEL", "m")
-        model = ChatCompletionsHTTPModel.from_env(prefix="X_")
+        model = ChatCompletionsModel.from_env(prefix="X_")
         result = asyncio.run(model.generate([Message("user", "x")]))
         assert result.tool_calls == [ToolCall("add", {"a": 1}, "c")]
     finally:
@@ -121,21 +121,21 @@ def test_http_model_tool_call_and_env(monkeypatch):
 
 def test_http_model_errors():
     with pytest.raises(ValueError):
-        ChatCompletionsHTTPModel(base_url="ftp://x", api_key="k", model="m")
+        ChatCompletionsModel(base_url="ftp://x", api_key="k", model="m")
     with pytest.raises(ValueError):
-        ChatCompletionsHTTPModel(base_url="http://x", api_key="", model="m")
+        ChatCompletionsModel(base_url="http://x", api_key="", model="m")
     with pytest.raises(ValueError):
-        ChatCompletionsHTTPModel(base_url="http://", api_key="k", model="m")
+        ChatCompletionsModel(base_url="http://", api_key="k", model="m")
     with pytest.raises(ValueError):
-        ChatCompletionsHTTPModel(base_url="http://x", api_key="k", model="m", timeout=float("nan"))
+        ChatCompletionsModel(base_url="http://x", api_key="k", model="m", timeout=float("nan"))
     with pytest.raises(ValueError):
-        ChatCompletionsHTTPModel._parse({})
+        ChatCompletionsModel._parse({})
     with pytest.raises(ValueError):
-        ChatCompletionsHTTPModel._parse(
+        ChatCompletionsModel._parse(
             {"choices": [{"message": {"tool_calls": [{"function": {"arguments": "[]"}}]}}]}
         )
     with pytest.raises(ValueError):
-        ChatCompletionsHTTPModel._parse(
+        ChatCompletionsModel._parse(
             {"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": -1}}
         )
 
@@ -145,7 +145,7 @@ def test_http_model_status_drives_failover(monkeypatch, status):
     monkeypatch.setattr(_Handler, "status", status)
     server = _server()
     try:
-        primary = ChatCompletionsHTTPModel(
+        primary = ChatCompletionsModel(
             base_url=f"http://127.0.0.1:{server.server_port}", api_key="k", model="m"
         )
         backup = ScriptedModel([ModelResponse(text="backup")])
@@ -167,7 +167,7 @@ def test_http_model_status_drives_failover(monkeypatch, status):
 def test_http_model_closes_runtime_loop():
     server = _server()
     try:
-        model = ChatCompletionsHTTPModel(
+        model = ChatCompletionsModel(
             base_url=f"http://127.0.0.1:{server.server_port}", api_key="k", model="m"
         )
         runtime = AgentRuntime.in_memory(Agent("a", model=model))
@@ -198,7 +198,7 @@ def test_http_model_closes_runtime_loop():
     ],
 )
 def test_http_usage_details_keep_missing_and_zero_distinct(details, expected):
-    response = ChatCompletionsHTTPModel._parse(
+    response = ChatCompletionsModel._parse(
         {
             "choices": [{"message": {"content": "ok"}}],
             "usage": {"prompt_tokens": 3, "completion_tokens": 2, **details},
@@ -222,7 +222,7 @@ def test_http_usage_details_keep_missing_and_zero_distinct(details, expected):
 )
 def test_http_rejects_malformed_usage_details(details):
     with pytest.raises(ValueError, match="prompt_tokens_details"):
-        ChatCompletionsHTTPModel._parse(
+        ChatCompletionsModel._parse(
             {
                 "choices": [{"message": {"content": "ok"}}],
                 "usage": {"prompt_tokens": 3, "prompt_tokens_details": details},
@@ -236,7 +236,7 @@ def test_http_model_env_options_and_alias(monkeypatch):
     monkeypatch.setenv("Y_MODEL", "m")
     monkeypatch.setenv("Y_TEMPERATURE", "0.4")
     monkeypatch.setenv("Y_MAX_TOKENS", "42")
-    model = ChatCompletionsHTTPModel.from_env(prefix="Y_")
+    model = ChatCompletionsModel.from_env(prefix="Y_")
     assert model.temperature == 0.4 and model.max_tokens == 42
     assert asyncio.run(model.close()) is None
 
@@ -251,7 +251,7 @@ def test_http_model_from_env_treats_blank_optional_values_as_unset(monkeypatch):
         "MAX_TOKENS": " ",
     }.items():
         monkeypatch.setenv(f"TEST_{key}", value)
-    model = ChatCompletionsHTTPModel.from_env(prefix="TEST_")
+    model = ChatCompletionsModel.from_env(prefix="TEST_")
     assert model.timeout == 120
     assert model.temperature is None and model.max_tokens is None
 
@@ -284,7 +284,7 @@ def test_http_model_runs_real_function_tool_end_to_end():
             ],
             "usage": {"prompt_tokens": 4, "completion_tokens": 2},
         }
-        model = ChatCompletionsHTTPModel(
+        model = ChatCompletionsModel(
             base_url=f"http://127.0.0.1:{server.server_port}/v1", api_key="k", model="m"
         )
         runtime = AgentRuntime.in_memory(Agent("calculator", tools=[add], model=model))

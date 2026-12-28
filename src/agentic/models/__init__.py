@@ -9,12 +9,22 @@ from typing import TYPE_CHECKING, Any, Protocol
 from ..agent import Message, Model, ModelResponse, ModelRouter, ModelTextDelta, ScriptedModel
 from ..contracts import Registry
 from ..util import _alias_modules
+from .anthropic import AnthropicMessagesModel
 from .cache import CachedModel
 from .circuit_breaker import CircuitBreakerModel, ModelCircuitOpen
 from .concurrency import ConcurrencyLimitedModel, ModelCapacityExceeded
 from .fallback import FallbackModel, ModelEndpointError
-from .http import ChatCompletionsHTTPModel
+from .http import ChatCompletionsHTTPModel, ChatCompletionsModel
 from .output_schema import StructuredOutputModel
+from .responses import ResponsesHTTPModel, ResponsesModel
+from .spec import (
+    PROVIDER_PARAMS,
+    ModelSpec,
+    ProviderKind,
+    SpecProvider,
+    capabilities_for,
+    spec_from_mapping,
+)
 
 if TYPE_CHECKING:
     from ..runner import RunResult
@@ -41,7 +51,17 @@ __all__ = [
     "ModelRouter",
     "CallableModel",
     "ScriptedModel",
+    "ChatCompletionsModel",
     "ChatCompletionsHTTPModel",
+    "AnthropicMessagesModel",
+    "ResponsesModel",
+    "ResponsesHTTPModel",
+    "ModelSpec",
+    "ProviderKind",
+    "SpecProvider",
+    "PROVIDER_PARAMS",
+    "capabilities_for",
+    "spec_from_mapping",
     "StructuredOutputModel",
 ]
 

@@ -94,9 +94,11 @@ from .memory.long_term import (
     MemorySummary,
 )
 from .models import (
+    AnthropicMessagesModel,
     CachedModel,
     CallableModel,
     ChatCompletionsHTTPModel,
+    ChatCompletionsModel,
     CircuitBreakerModel,
     ConcurrencyLimitedModel,
     FallbackModel,
@@ -111,9 +113,15 @@ from .models import (
     ModelResolver,
     ModelRouter,
     ModelSettings,
+    ModelSpec,
     ModelTracing,
+    ProviderKind,
+    ResponsesHTTPModel,
+    ResponsesModel,
     ScriptedModel,
+    SpecProvider,
     StreamingModel,
+    spec_from_mapping,
 )
 from .orchestration import AgentTask, AgentTaskOutcome, ParallelAgents
 from .policies import (
@@ -310,7 +318,15 @@ __all__ = [
     "BudgetManager",
     "CallableEvaluator",
     "CallableModel",
+    "AnthropicMessagesModel",
+    "ChatCompletionsModel",
     "ChatCompletionsHTTPModel",
+    "ResponsesModel",
+    "ResponsesHTTPModel",
+    "ModelSpec",
+    "ProviderKind",
+    "SpecProvider",
+    "spec_from_mapping",
     "CircuitBreakerModel",
     "ConcurrencyLimitedModel",
     "ModelCapacityExceeded",

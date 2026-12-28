@@ -21,7 +21,7 @@ logger = logging.getLogger("agentic_framework.models.http")
 _DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
-class ChatCompletionsHTTPModel:
+class ChatCompletionsModel:
     """Provider-neutral HTTP adapter for Chat Completions-compatible endpoints.
 
     It implements the wire format directly with the Python standard library; no
@@ -79,7 +79,7 @@ class ChatCompletionsHTTPModel:
     def response_format(self) -> dict[str, Any] | None:
         return deepcopy(self._response_format)
 
-    def with_output_schema(self, schema: dict[str, Any]) -> ChatCompletionsHTTPModel:
+    def with_output_schema(self, schema: dict[str, Any]) -> ChatCompletionsModel:
         if "response_format" in self.extra_body:
             raise ValueError("Native JSON output conflicts with extra_body response_format")
         bound = copy(self)
@@ -98,7 +98,7 @@ class ChatCompletionsHTTPModel:
     @classmethod
     def from_env(
         cls, *, prefix: str = "AGENT_MODEL_", model: str | None = None
-    ) -> ChatCompletionsHTTPModel:
+    ) -> ChatCompletionsModel:
         base_url = os.environ[f"{prefix}BASE_URL"]
         api_key = os.environ[f"{prefix}API_KEY"]
         selected_model = model or os.environ[f"{prefix}MODEL"]
@@ -378,6 +378,9 @@ class ChatCompletionsHTTPModel:
             response_id=raw["id"] if isinstance(raw.get("id"), str) else None,
             response_model=raw["model"] if isinstance(raw.get("model"), str) else None,
         )
+
+
+ChatCompletionsHTTPModel = ChatCompletionsModel
 
 
 def _parse_token_detail(usage: dict[str, Any], group: str, field: str, total: int) -> int | None:

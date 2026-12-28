@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from agentic import (
     Agent,
-    ChatCompletionsHTTPModel,
+    ChatCompletionsModel,
     JsonOutput,
     Runner,
 )
@@ -42,7 +42,7 @@ async def test_live_native_schema(monkeypatch, streamed):
             monkeypatch.setenv(name, value)
     agent = Agent(
         "native",
-        model=ChatCompletionsHTTPModel.from_env(),
+        model=ChatCompletionsModel.from_env(),
         output_codec=JsonOutput(Probe, native=True),
     )
     prompt = "Return the sum of 19 and 23 in total, and set marker to 'prompt-only'."

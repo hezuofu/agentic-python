@@ -6,7 +6,7 @@ from agentic import (
     Agent,
     AgentRuntime,
     ApprovalDecision,
-    ChatCompletionsHTTPModel,
+    ChatCompletionsModel,
     ContextBudget,
     ContextBudgetExceeded,
     JsonOutput,
@@ -155,9 +155,7 @@ async def test_context_budget_trims_requests_but_keeps_original_outputs(streamed
     assert messages[2].content == marker
     assert json.loads(messages[3].content) == marker
     assert messages[4].content == 7
-    http_model = ChatCompletionsHTTPModel(
-        base_url="http://localhost/v1", api_key="test", model="test"
-    )
+    http_model = ChatCompletionsModel(base_url="http://localhost/v1", api_key="test", model="test")
     wire = http_model._payload(messages, tools, system)["messages"]
     assert [item["id"] for item in wire[1]["tool_calls"]] == [
         item["tool_call_id"] for item in wire[2:]

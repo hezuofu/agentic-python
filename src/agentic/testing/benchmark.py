@@ -16,7 +16,7 @@ from typing import Any
 
 from ..agent import Agent, Model, ModelResponse, ScriptedModel, ToolCall
 from ..governance import ApprovalDecision, TokenBudget
-from ..models import ChatCompletionsHTTPModel
+from ..models import ChatCompletionsModel
 from ..policies import RetryPolicy
 from ..result import ResultPlugin
 from ..runtime import AgentRuntime
@@ -245,9 +245,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for name, value in dotenv_values(args.env_file).items():
             if name.startswith("AGENT_MODEL_") and value is not None:
                 os.environ.setdefault(name, value)
-    report = asyncio.run(
-        run_benchmark(ChatCompletionsHTTPModel.from_env if args.provider else None)
-    )
+    report = asyncio.run(run_benchmark(ChatCompletionsModel.from_env if args.provider else None))
     print(json.dumps(report, indent=2, allow_nan=False))
     try:
         if any(case["error"] for case in report["cases"]):

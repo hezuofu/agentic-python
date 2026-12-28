@@ -9,7 +9,7 @@ from agentic import (
     Agent,
     AgentRuntime,
     ApprovalDecision,
-    ChatCompletionsHTTPModel,
+    ChatCompletionsModel,
     Message,
     ModelResponse,
     ModelTextDelta,
@@ -62,7 +62,7 @@ def sse_server():
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        model = ChatCompletionsHTTPModel(
+        model = ChatCompletionsModel(
             base_url=f"http://127.0.0.1:{server.server_port}/v1",
             api_key="test-key",
             model="test-model",

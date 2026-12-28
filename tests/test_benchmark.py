@@ -81,7 +81,7 @@ def test_command_prints_json_and_gates_errors_even_at_zero_threshold(monkeypatch
     def fail():
         raise RuntimeError("private credential")
 
-    monkeypatch.setattr(benchmark.ChatCompletionsHTTPModel, "from_env", fail)
+    monkeypatch.setattr(benchmark.ChatCompletionsModel, "from_env", fail)
     assert benchmark.main(["--provider", "--min-pass-rate", "0"]) == 1
     out, err = capsys.readouterr()
     assert json.loads(out)["cases"][0]["error"] == "RuntimeError"
@@ -92,7 +92,7 @@ def test_gate_detects_incorrect_output_without_execution_error(monkeypatch, caps
     def wrong_answer():
         return ScriptedModel([ModelResponse(text="wrong")])
 
-    monkeypatch.setattr(benchmark.ChatCompletionsHTTPModel, "from_env", wrong_answer)
+    monkeypatch.setattr(benchmark.ChatCompletionsModel, "from_env", wrong_answer)
     assert benchmark.main(["--provider"]) == 1
     assert "below the configured minimum" in capsys.readouterr().err
     assert benchmark.main(["--provider", "--min-pass-rate", "0"]) == 0

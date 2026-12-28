@@ -15,7 +15,7 @@ async with Runner.run_streamed(agent, 'Summarize the report') as run:
     result = run.final
 ```
 
-- `ChatCompletionsHTTPModel` reads vendor SSE without an SDK. It requires a
+- `ChatCompletionsModel` reads vendor SSE without an SDK. It requires a
   complete `stop` or `tool_calls` finish and a `[DONE]` event. It assembles tool
   calls before execution and accounts for the endpoint's reported token usage.
   Both response modes expose `cached_input_tokens` and `reasoning_output_tokens`

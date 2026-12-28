@@ -8,6 +8,7 @@ nav:
   - Local Long-Term Memory: memory.md
   - Docker Workspaces: docker.md
   - Stream an Agent Run: streaming.md
+  - Unified Model Entry: models.md
   - Model Failover: model-failover.md
   - Local Model Cache: model-cache.md
   - Tool Scheduling: scheduling.md

@@ -6,7 +6,7 @@ import pytest
 from agentic import (
     Agent,
     AgentRuntime,
-    ChatCompletionsHTTPModel,
+    ChatCompletionsModel,
     ContextBudget,
     ContextBudgetExceeded,
     CostProcessor,
@@ -61,10 +61,10 @@ async def test_http_model_exports_gen_ai_spans_and_histograms(monkeypatch, strea
             yield from (json.dumps(frame) for frame in frames)
             yield "[DONE]"
 
-        monkeypatch.setattr(ChatCompletionsHTTPModel, "_stream_data", stream_data)
+        monkeypatch.setattr(ChatCompletionsModel, "_stream_data", stream_data)
     else:
         monkeypatch.setattr(
-            ChatCompletionsHTTPModel,
+            ChatCompletionsModel,
             "_post",
             lambda *args: {
                 **metadata,
@@ -72,7 +72,7 @@ async def test_http_model_exports_gen_ai_spans_and_histograms(monkeypatch, strea
                 "choices": [{"message": {"content": "private reply"}, "finish_reason": "stop"}],
             },
         )
-    model = ChatCompletionsHTTPModel(
+    model = ChatCompletionsModel(
         base_url="http://localhost/v1",
         api_key="private credential",
         model="requested-model",
