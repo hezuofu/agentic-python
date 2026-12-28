@@ -14,6 +14,7 @@ import {
   History,
   Image as ImageIcon,
   LibraryBig,
+  List,
   Loader2,
   MessageSquare,
   Mic,
@@ -34,6 +35,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -1369,6 +1371,82 @@ export function Conversation({
   const blocked = busy || Boolean(run?.approval);
   const isHome = !history && !run && !draft && !task;
   const entries = useMemo(() => parseThread(history?.history ?? []), [history]);
+  const railItems = useMemo(
+    () =>
+      entries.map((entry, ordinal) => ({
+        index: entry.index,
+        no: ordinal + 1,
+        kind: entry.kind,
+        label:
+          entry.kind === 'user'
+            ? entry.text
+            : entry.text
+                .replace(/```[\s\S]*?```/g, ' ')
+                .replace(/[#>*`_~|]/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim(),
+      })),
+    [entries],
+  );
+  const railId = useId();
+  const threadKey = `${history?.id ?? ''}:${state.version ?? 1}`;
+  const [railMenuThread, setRailMenuThread] = useState<string | null>(null);
+  const railMenuOpen = railMenuThread === threadKey;
+  const railToggle = useRef<HTMLButtonElement>(null);
+  const [preview, setPreview] = useState<{ thread: string; ordinal: number; top: number }>();
+  const [activeNo, setActiveNo] = useState(0);
+  const jump = useRef<{ thread: string; ordinal: number; top: number } | null>(null);
+  const trackFrame = useRef(0);
+  const trackActive = useCallback(() => {
+    const panel = scroll.current;
+    if (!panel) return;
+    cancelAnimationFrame(trackFrame.current);
+    trackFrame.current = requestAnimationFrame(() => {
+      const selected = jump.current;
+      if (selected?.thread === threadKey && Math.abs(panel.scrollTop - selected.top) < 1) {
+        setActiveNo(selected.ordinal);
+        return;
+      }
+      jump.current = null;
+      const nodes = panel.querySelectorAll<HTMLElement>('.msg[data-message]');
+      const remaining = panel.scrollHeight - panel.clientHeight - panel.scrollTop;
+      if (panel.scrollTop > 0 && remaining <= 1) {
+        setActiveNo(Math.max(0, nodes.length - 1));
+        return;
+      }
+      const edge = panel.getBoundingClientRect().top + 32;
+      let current = 0;
+      for (const [ordinal, node] of nodes.entries()) {
+        if (node.getBoundingClientRect().top > edge) break;
+        current = ordinal;
+      }
+      setActiveNo(current);
+    });
+  }, [threadKey]);
+  useEffect(() => {
+    trackActive();
+    return () => cancelAnimationFrame(trackFrame.current);
+  }, [entries.length, trackActive]);
+  const jumpToMessage = (index: number, ordinal: number) => {
+    const panel = scroll.current;
+    const target = panel?.querySelector<HTMLElement>(`[data-message="${index}"]`);
+    if (!panel || !target) return;
+    const margin = Number.parseFloat(getComputedStyle(target).scrollMarginTop) || 0;
+    panel.scrollTop +=
+      target.getBoundingClientRect().top - panel.getBoundingClientRect().top - margin;
+    jump.current = { thread: threadKey, ordinal, top: panel.scrollTop };
+    setActiveNo(ordinal);
+    if (railMenuOpen) {
+      setRailMenuThread(null);
+      railToggle.current?.focus({ preventScroll: true });
+    }
+  };
+  const showRailPreview = (button: HTMLButtonElement, ordinal: number) => {
+    const list = button.parentElement;
+    if (!list) return;
+    const top = button.offsetTop - list.scrollTop + button.offsetHeight / 2;
+    setPreview({ thread: threadKey, ordinal, top });
+  };
   const lastAssistant = entries.reduce(
     (latest, entry, index) => (entry.kind === 'assistant' ? index : latest),
     -1,
@@ -1481,11 +1559,7 @@ export function Conversation({
   }
 
   return (
-    <section
-      className="conversation"
-      aria-label="对话"
-      data-index={indexItems.length >= 5 ? 'true' : 'false'}
-    >
+    <section className="conversation" aria-label="对话">
       {viewingOld && (
         <div className="version-banner" role="status">
           <History aria-hidden="true" />
@@ -1508,191 +1582,248 @@ export function Conversation({
         revision={`${history?.id ?? ''}:${entries.length}:${state.version ?? 1}`}
         seed={findSeed}
       />
-      <div
-        className="thread-scroll"
-        tabIndex={-1}
-        ref={scroll}
-        onScroll={(event) => {
-          const panel = event.currentTarget;
-          follow.current = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 72;
-          setAwayFromLatest(!follow.current);
-        }}
-      >
-        <div className="thread">
-          {!entries.length && !liveVisible && !draft && (
-            <div className="thread-empty">
-              <MessageSquare />
-              <p>开始新的对话</p>
-            </div>
+      {railItems.length >= 5 && (
+        <nav
+          className="thread-rail"
+          aria-label="消息定位"
+          data-dense={railItems.length > 30 ? 'true' : 'false'}
+          data-menu-open={railMenuOpen}
+          onMouseLeave={() => setPreview(undefined)}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape' || !railMenuOpen) return;
+            event.stopPropagation();
+            setRailMenuThread(null);
+            railToggle.current?.focus();
+          }}
+        >
+          <button
+            ref={railToggle}
+            type="button"
+            className="icon-btn rail-toggle"
+            aria-expanded={railMenuOpen}
+            aria-controls={railId}
+            aria-label="消息定位"
+            title="消息定位"
+            onClick={() => setRailMenuThread(railMenuOpen ? null : threadKey)}
+          >
+            <List aria-hidden="true" />
+          </button>
+          <div id={railId} className="rail-list" onScroll={() => setPreview(undefined)}>
+            {railItems.map((item, ordinal) => (
+              <button
+                key={item.index}
+                type="button"
+                className="rail-tick"
+                aria-current={ordinal === activeNo ? 'true' : undefined}
+                data-kind={item.kind}
+                aria-label={`定位消息 ${item.no}`}
+                aria-description={item.label.slice(0, 160) || '（空消息）'}
+                onFocus={(event) => showRailPreview(event.currentTarget, ordinal)}
+                onBlur={() => setPreview(undefined)}
+                onMouseEnter={(event) => showRailPreview(event.currentTarget, ordinal)}
+                onClick={() => jumpToMessage(item.index, ordinal)}
+              >
+                <span className="rail-label">
+                  {item.no}. {item.label.slice(0, 160) || '（空消息）'}
+                </span>
+              </button>
+            ))}
+          </div>
+          {preview?.thread === threadKey && railItems[preview.ordinal] && (
+            <span className="rail-pop" style={{ top: preview.top }} aria-hidden="true">
+              {railItems[preview.ordinal].label.slice(0, 160) || '（空消息）'}
+            </span>
           )}
-          {entries.map((entry, index) =>
-            entry.kind === 'user' ? (
-              <article className="msg user" key={index} data-message={entry.index}>
-                <div className="msg-body">
-                  <div className="bubble user-bubble">
-                    {entry.workdir && (
-                      <span className="msg-workdir">
-                        <Folder /> {entry.workdir}
-                      </span>
-                    )}
-                    {entry.files.length > 0 && (
-                      <div className="msg-attachments">
-                        {entry.files.map((file, fileIndex) => (
-                          <details className="msg-attachment" key={fileIndex}>
-                            <summary>
-                              <Paperclip /> {file.name}
-                            </summary>
-                            <pre>{file.content}</pre>
-                          </details>
-                        ))}
-                      </div>
-                    )}
-                    {entry.text && <span className="bubble-text">{entry.text}</span>}
-                  </div>
-                  <div className="message-actions">
-                    <CopyButton text={entry.text} label="复制消息" />
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="编辑并分支"
-                      aria-label="编辑并分支"
-                      disabled={blocked}
-                      onClick={() => {
-                        const text = window.prompt('编辑后从该消息创建分支', entry.text)?.trim();
-                        if (!text) return;
-                        const lf = String.fromCharCode(10);
-                        const input = [
-                          entry.workdir && `[工作目录: ${entry.workdir}]`,
-                          text,
-                          ...entry.files.map(({ name, content }) =>
-                            [`<附件 name="${name}">`, content, '</附件>'].join(lf),
-                          ),
-                        ]
-                          .filter(Boolean)
-                          .join(lf + lf);
-                        void store.action(async () => {
-                          if (input.length > 16000) throw new Error('消息与附件超过 16000 字符');
-                          await store.resendMessage(entry.index, input);
-                        });
-                      }}
-                    >
-                      <Pencil />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="重新生成分支"
-                      aria-label="重新生成分支"
-                      disabled={blocked}
-                      onClick={() =>
-                        void store.action(() => store.resendMessage(entry.index, entry.raw))
-                      }
-                    >
-                      <RotateCcw />
-                    </button>
-                  </div>
-                </div>
-              </article>
-            ) : (
-              <article className="msg assistant" key={index} data-message={entry.index}>
-                <div className="msg-body">
-                  <header className="msg-head">
-                    <span className="msg-author">Agentic</span>
-                  </header>
-                  {entry.text && (
-                    <ReplyText
-                      text={entry.text}
-                      artifacts={state.artifacts}
-                      onOpenArtifact={onOpenArtifact}
-                    />
-                  )}
-                  {entry.tools.length > 0 && <ToolList tools={entry.tools} />}
-                  <div className="message-actions">
-                    {entry.text && <CopyReply text={entry.text} />}
-                    {index === lastAssistant && userBefore(index) && (
+        </nav>
+      )}
+      <div className="conversation-body">
+        <div
+          className="thread-scroll"
+          tabIndex={-1}
+          ref={scroll}
+          onScroll={(event) => {
+            const panel = event.currentTarget;
+            follow.current = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 72;
+            setAwayFromLatest(!follow.current);
+            trackActive();
+          }}
+        >
+          <div className="thread">
+            {!entries.length && !liveVisible && !draft && (
+              <div className="thread-empty">
+                <MessageSquare />
+                <p>开始新的对话</p>
+              </div>
+            )}
+            {entries.map((entry, index) =>
+              entry.kind === 'user' ? (
+                <article className="msg user" key={index} data-message={entry.index}>
+                  <div className="msg-body">
+                    <div className="bubble user-bubble">
+                      {entry.workdir && (
+                        <span className="msg-workdir">
+                          <Folder /> {entry.workdir}
+                        </span>
+                      )}
+                      {entry.files.length > 0 && (
+                        <div className="msg-attachments">
+                          {entry.files.map((file, fileIndex) => (
+                            <details className="msg-attachment" key={fileIndex}>
+                              <summary>
+                                <Paperclip /> {file.name}
+                              </summary>
+                              <pre>{file.content}</pre>
+                            </details>
+                          ))}
+                        </div>
+                      )}
+                      {entry.text && <span className="bubble-text">{entry.text}</span>}
+                    </div>
+                    <div className="message-actions">
+                      <CopyButton text={entry.text} label="复制消息" />
                       <button
                         type="button"
                         className="icon-btn"
-                        title="重新生成"
-                        aria-label="重新生成"
+                        title="编辑并分支"
+                        aria-label="编辑并分支"
                         disabled={blocked}
                         onClick={() => {
-                          const previous = userBefore(index);
-                          if (previous) {
-                            void store.action(() =>
-                              store.resendMessage(previous.index, previous.raw),
-                            );
-                          }
+                          const text = window.prompt('编辑后从该消息创建分支', entry.text)?.trim();
+                          if (!text) return;
+                          const lf = String.fromCharCode(10);
+                          const input = [
+                            entry.workdir && `[工作目录: ${entry.workdir}]`,
+                            text,
+                            ...entry.files.map(({ name, content }) =>
+                              [`<附件 name="${name}">`, content, '</附件>'].join(lf),
+                            ),
+                          ]
+                            .filter(Boolean)
+                            .join(lf + lf);
+                          void store.action(async () => {
+                            if (input.length > 16000) throw new Error('消息与附件超过 16000 字符');
+                            await store.resendMessage(entry.index, input);
+                          });
                         }}
                       >
-                        <RotateCcw aria-hidden="true" />
+                        <Pencil />
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="重新生成分支"
+                        aria-label="重新生成分支"
+                        disabled={blocked}
+                        onClick={() =>
+                          void store.action(() => store.resendMessage(entry.index, entry.raw))
+                        }
+                      >
+                        <RotateCcw />
+                      </button>
+                    </div>
                   </div>
+                </article>
+              ) : (
+                <article className="msg assistant" key={index} data-message={entry.index}>
+                  <div className="msg-body">
+                    <header className="msg-head">
+                      <span className="msg-author">Agentic</span>
+                    </header>
+                    {entry.text && (
+                      <ReplyText
+                        text={entry.text}
+                        artifacts={state.artifacts}
+                        onOpenArtifact={onOpenArtifact}
+                      />
+                    )}
+                    {entry.tools.length > 0 && <ToolList tools={entry.tools} />}
+                    <div className="message-actions">
+                      {entry.text && <CopyReply text={entry.text} />}
+                      {index === lastAssistant && userBefore(index) && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="重新生成"
+                          aria-label="重新生成"
+                          disabled={blocked}
+                          onClick={() => {
+                            const previous = userBefore(index);
+                            if (previous) {
+                              void store.action(() =>
+                                store.resendMessage(previous.index, previous.raw),
+                              );
+                            }
+                          }}
+                        >
+                          <RotateCcw aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              ),
+            )}
+            {state.artifacts.length > 0 && (
+              <div className="msg-artifacts">
+                <div className="msg-artifacts-head">
+                  <span>查看所有产物 ({state.artifacts.length})</span>
                 </div>
-              </article>
-            ),
-          )}
-          {state.artifacts.length > 0 && (
-            <div className="msg-artifacts">
-              <div className="msg-artifacts-head">
-                <span>查看所有产物 ({state.artifacts.length})</span>
+                <div className="msg-artifacts-grid">
+                  {state.artifacts.map((artifact) => {
+                    const Icon =
+                      artifact.media_type === 'image/png' || artifact.media_type === 'image/jpeg'
+                        ? ImageIcon
+                        : FileText;
+                    return (
+                      <button
+                        key={artifact.id}
+                        type="button"
+                        className="msg-artifact-card"
+                        aria-label="在右侧打开产物"
+                        title={`在右侧预览 ${artifact.name}`}
+                        onClick={() => onOpenArtifact?.(artifact.id)}
+                      >
+                        <Icon aria-hidden="true" />
+                        <span className="msg-artifact-name" aria-hidden="true">
+                          {artifact.name}
+                        </span>
+                        <small aria-hidden="true">{formatSize(artifact.size)}</small>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="msg-artifacts-grid">
-                {state.artifacts.map((artifact) => {
-                  const Icon =
-                    artifact.media_type === 'image/png' || artifact.media_type === 'image/jpeg'
-                      ? ImageIcon
-                      : FileText;
-                  return (
-                    <button
-                      key={artifact.id}
-                      type="button"
-                      className="msg-artifact-card"
-                      aria-label="在右侧打开产物"
-                      title={`在右侧预览 ${artifact.name}`}
-                      onClick={() => onOpenArtifact?.(artifact.id)}
-                    >
-                      <Icon aria-hidden="true" />
-                      <span className="msg-artifact-name" aria-hidden="true">
-                        {artifact.name}
-                      </span>
-                      <small aria-hidden="true">{formatSize(artifact.size)}</small>
-                    </button>
-                  );
-                })}
+            )}
+            {liveVisible && <LiveRun state={state} store={store} />}
+            {draft && (
+              <div className="plan-wrap">
+                <PlanCard state={state} store={store} />
               </div>
-            </div>
-          )}
-          {liveVisible && <LiveRun state={state} store={store} />}
-          {draft && (
-            <div className="plan-wrap">
-              <PlanCard state={state} store={store} />
-            </div>
-          )}
+            )}
+          </div>
         </div>
-      </div>
-      <div className="composer-dock" data-composer={Boolean(composer)}>
-        {awayFromLatest && (
-          <button
-            type="button"
-            className="jump-latest icon-btn"
-            title="回到最新消息"
-            aria-label="回到最新消息"
-            onClick={() => {
-              const panel = scroll.current;
-              if (panel) panel.scrollTop = panel.scrollHeight;
-              follow.current = true;
-              setAwayFromLatest(false);
-              if (inputRef.current && !inputRef.current.disabled)
-                inputRef.current.focus({ preventScroll: true });
-              else scroll.current?.focus({ preventScroll: true });
-            }}
-          >
-            <ArrowDown />
-          </button>
-        )}
-        {composer}
+        <div className="composer-dock" data-composer={Boolean(composer)}>
+          {awayFromLatest && (
+            <button
+              type="button"
+              className="jump-latest icon-btn"
+              title="回到最新消息"
+              aria-label="回到最新消息"
+              onClick={() => {
+                const panel = scroll.current;
+                if (panel) panel.scrollTop = panel.scrollHeight;
+                follow.current = true;
+                setAwayFromLatest(false);
+                if (inputRef.current && !inputRef.current.disabled)
+                  inputRef.current.focus({ preventScroll: true });
+                else scroll.current?.focus({ preventScroll: true });
+              }}
+            >
+              <ArrowDown />
+            </button>
+          )}
+          {composer}
+        </div>
       </div>
     </section>
   );

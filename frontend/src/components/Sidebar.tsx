@@ -19,11 +19,10 @@ import {
   Trash2,
   type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Session } from '../contracts';
 import type { Route } from '../routes';
 import type { WorkspaceStore } from '../workspaceStore';
-import { parseThread } from './Conversation';
 import { SessionSearch } from './SessionSearch';
 
 type State = ReturnType<WorkspaceStore['snapshot']>;
@@ -31,16 +30,7 @@ type GroupMode = 'project' | 'time';
 
 const collapsedGroupsKey = 'agentic.sidebar.groups';
 const groupModeKey = 'agentic.sidebar.grouping';
-const outlineOpenKey = 'agentic.sidebar.outline';
 const archivedGroup = '已归档';
-
-function readOutlineOpen(): boolean {
-  try {
-    return localStorage.getItem(outlineOpenKey) !== 'false';
-  } catch {
-    return true;
-  }
-}
 
 function readCollapsedGroups(): string[] {
   try {
@@ -139,8 +129,6 @@ export function Sidebar({
   const [groupMode, setGroupMode] = useState<GroupMode>(readGroupMode);
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>(readCollapsedGroups);
-  const [outlineOpen, setOutlineOpen] = useState(readOutlineOpen);
-  const anchorTimer = useRef<number | undefined>(undefined);
   const searchInput = useRef<HTMLInputElement>(null);
   const focusSearch = useRef(false);
   const cancelEdit = useRef(false);
@@ -177,35 +165,6 @@ export function Sidebar({
       activity.set(task.session_id, task.status);
   }
   const badgeLabels = { queued: '排队', running: '运行中', paused: '待审批' } as const;
-
-  const outlineItems = useMemo(() => {
-    const items: { index: number; no: number; text: string }[] = [];
-    for (const entry of parseThread(state.history?.history ?? [])) {
-      if (entry.kind !== 'user') continue;
-      items.push({ index: entry.index, no: items.length + 1, text: entry.text });
-    }
-    return items;
-  }, [state.history]);
-
-  const jumpToMessage = (index: number) => {
-    const target = document.querySelector<HTMLElement>(`.thread-scroll [data-message="${index}"]`);
-    if (!target) return;
-    target.scrollIntoView({ block: 'start', behavior: 'auto' });
-    target.classList.remove('msg-anchor');
-    target.classList.add('msg-anchor');
-    window.clearTimeout(anchorTimer.current);
-    anchorTimer.current = window.setTimeout(() => {
-      target.classList.remove('msg-anchor');
-    }, 1600);
-  };
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(outlineOpenKey, String(outlineOpen));
-    } catch {
-      // Storage can be unavailable; the toggle still works for this session.
-    }
-  }, [outlineOpen]);
 
   useEffect(() => {
     try {
@@ -495,44 +454,6 @@ export function Sidebar({
           />
         ) : (
           <section className="side-history" aria-label="历史对话">
-            {outlineItems.length >= 5 && (
-              <section
-                className="side-outline"
-                aria-label="本对话目录"
-                data-open={outlineOpen ? 'true' : 'false'}
-              >
-                <header className="side-group-heading side-outline-heading">
-                  <button
-                    type="button"
-                    className="side-group-toggle"
-                    aria-expanded={outlineOpen}
-                    title={outlineOpen ? '收起本对话目录' : '展开本对话目录'}
-                    onClick={() => setOutlineOpen((open) => !open)}
-                  >
-                    <ChevronRight aria-hidden="true" />
-                    <span>本对话</span>
-                  </button>
-                  <span className="count">{outlineItems.length}</span>
-                </header>
-                {outlineOpen && (
-                  <ol className="side-outline-list">
-                    {outlineItems.map((item) => (
-                      <li key={item.index}>
-                        <button
-                          type="button"
-                          className="side-outline-item"
-                          title={item.text}
-                          onClick={() => jumpToMessage(item.index)}
-                        >
-                          <span className="side-outline-no">{item.no}</span>
-                          <span>{item.text}</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ol>
-                )}
-              </section>
-            )}
             {pinnedSessions.length > 0 && (
               <div className="side-group">
                 <header className="side-group-heading">
