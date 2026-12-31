@@ -77,6 +77,11 @@ test('runs a scheduled task now and opens its run detail in place', async ({ pag
   });
   await expect(conversationReply).toBeVisible();
   await expect(message).toHaveValue('');
+  const conversation = page.getByRole('button', {
+    name: 'Keep this conversation selected',
+    exact: true,
+  });
+  await expect(conversation).toHaveAttribute('aria-current', 'true');
   await nav.getByRole('link', { name: '定时任务', exact: true }).click();
 
   const name = `立即执行-${Date.now()}`;
@@ -121,10 +126,9 @@ test('runs a scheduled task now and opens its run detail in place', async ({ pag
   await detail.getByRole('button', { name: '关闭运行详情' }).click();
   await expect(detail).toHaveCount(0);
   await expect(trigger).toBeFocused();
-  await expect(
-    page.getByRole('button', { name: 'Keep this conversation selected', exact: true }),
-  ).toHaveAttribute('aria-current', 'true');
+  await expect(page).toHaveURL(/#\/schedules$/);
   await page.getByRole('link', { name: 'Agentic 首页' }).click();
+  await expect(conversation).toHaveAttribute('aria-current', 'true');
   await expect(conversationReply).toBeVisible();
 });
 

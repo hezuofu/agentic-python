@@ -12,7 +12,8 @@ export default defineConfig({
   use: { baseURL, trace: 'retain-on-failure' },
   projects: [{ name: 'chromium', use: devices['Desktop Chrome'] }],
   webServer: {
-    command: 'uv run --locked --no-dev --extra api python frontend/tests/workspace_server.py',
+    command:
+      'uv run --locked --no-dev --extra api --extra skills python frontend/tests/workspace_server.py',
     cwd: '..',
     url: baseURL,
     timeout: 60_000,
