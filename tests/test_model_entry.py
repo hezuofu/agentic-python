@@ -1,21 +1,26 @@
 import asyncio
 import json
 import threading
+from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import get_type_hints
 
 import pytest
 
 from agentic import (
     AnthropicMessagesModel,
+    CallableModel,
     ChatCompletionsModel,
     Message,
     ModelEndpointError,
+    ModelResponse,
     ModelSpec,
     ModelTextDelta,
     ProviderKind,
     ResponsesModel,
     SpecProvider,
     ToolCall,
+    register_model_adapter,
 )
 
 
@@ -69,6 +74,39 @@ def test_legacy_model_names_are_aliases():
     assert ResponsesHTTPModel is PackageResponsesAlias is ModuleResponsesAlias is ResponsesModel
 
 
+def test_canonical_model_and_testing_imports_preserve_legacy_aliases():
+    from agentic.agent import (
+        Model as LegacyModel,
+        ModelRouter as LegacyRouter,
+        ScriptedModel as LegacyScriptedModel,
+    )
+    from agentic.model import Model, ModelRouter
+    from agentic.models import (
+        Model as PackageModel,
+        ModelRouter as PackageRouter,
+        ScriptedModel as PackageScriptedModel,
+    )
+    from agentic.protocol import ScriptedModel as ProtocolScriptedModel
+    from agentic.testing import ScriptedModel
+
+    assert LegacyModel is PackageModel is Model
+    assert LegacyRouter is PackageRouter is ModelRouter
+    assert LegacyScriptedModel is PackageScriptedModel is ProtocolScriptedModel is ScriptedModel
+
+
+def test_canonical_model_protocol_annotations_resolve_at_runtime():
+    from agentic.agent import Agent
+    from agentic.model import Model, ModelRouter
+
+    model_hints = get_type_hints(Model.generate)
+    router_hints = get_type_hints(ModelRouter.validate_model)
+
+    assert model_hints["messages"] == Sequence[Message]
+    assert model_hints["return"] is ModelResponse
+    assert router_hints["agent"] is Agent
+    assert router_hints["return"] is Model
+
+
 def test_model_spec_validates_and_builds(monkeypatch):
     spec = ModelSpec(
         route="claude",
@@ -111,6 +149,69 @@ def test_model_spec_validates_and_builds(monkeypatch):
         ).build()
     with pytest.raises(ValueError, match="api_key or api_key_env"):
         ModelSpec(route="x", model="m", base_url="http://h")
+
+
+def test_custom_model_adapter_factory():
+    captured = {}
+
+    class Factory:
+        provider = "test_custom_protocol"
+        params = frozenset({"mode"})
+        capabilities = {
+            "streaming": False,
+            "tools": False,
+            "vision": True,
+            "json_schema": False,
+        }
+
+        def validate_params(self, params):
+            if params.get("mode") != "safe":
+                raise ValueError("invalid mode")
+
+        def build(self, spec, api_key):
+            captured.update(spec=spec, api_key=api_key)
+
+            async def generate(messages, tools=(), *, system=None):
+                return ModelResponse(text="custom response")
+
+            return CallableModel(generate)
+
+    factory = Factory()
+    register_model_adapter(factory)
+    spec = ModelSpec(
+        route="custom",
+        model="custom-model",
+        base_url="http://localhost",
+        provider="test_custom_protocol",
+        api_key="secret",
+        params={"mode": "safe"},
+    )
+
+    assert spec.view()["provider"] == "test_custom_protocol"
+    assert spec.effective_capabilities == factory.capabilities
+    response = asyncio.run(spec.build().generate([Message("user", "hello")]))
+    assert response.text == "custom response"
+    assert captured == {"spec": spec, "api_key": "secret"}
+    with pytest.raises(ValueError, match="invalid mode"):
+        ModelSpec(
+            route="custom",
+            model="m",
+            base_url="http://localhost",
+            provider="test_custom_protocol",
+            api_key="k",
+            params={"mode": "unsafe"},
+        )
+    with pytest.raises(ValueError, match="params not supported"):
+        ModelSpec(
+            route="custom",
+            model="m",
+            base_url="http://localhost",
+            provider="test_custom_protocol",
+            api_key="k",
+            params={"unknown": True},
+        )
+    with pytest.raises(ValueError, match="Duplicate model adapter"):
+        register_model_adapter(factory)
 
 
 def test_spec_provider_resolves_routes_once():

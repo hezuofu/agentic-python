@@ -1,15 +1,16 @@
 from __future__ import annotations
 
-import inspect
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .context_budget import ContextBudget
     from .governance import TokenBudget
     from .result import OutputCodec
+    from .testing.doubles import ScriptedModel as ScriptedModel
 
+from .model import Model as Model, ModelRouter as ModelRouter, _bind_agent_types
 from .tools import FunctionTool, RunContext, Tool, ToolProvider, ToolRegistry, ToolSource
 
 
@@ -155,60 +156,12 @@ class StreamEvent:
     data: Any = None
 
 
-class Model(Protocol):
-    async def generate(
-        self,
-        messages: Sequence[Message],
-        tools: Sequence[dict[str, Any]] = (),
-        *,
-        system: str | None = None,
-    ) -> ModelResponse: ...
+def __getattr__(name: str) -> Any:
+    if name == "ScriptedModel":
+        from .testing.doubles import ScriptedModel
+
+        return ScriptedModel
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-class ModelRouter:
-    def __init__(self, default=None, *, provider=None, default_route: str | None = None):
-        self.provider = provider
-        self.default_route = default_route
-        self.default = default
-        self.routes = {}
-
-    def register(self, key, model):
-        self.routes[key] = model
-        return self
-
-    def resolve(self, agent, context=None):
-        if callable(getattr(agent, "router", None)):
-            return agent.router(agent, context)
-        key = agent.metadata.get("model_route")
-        if key in self.routes:
-            return self.routes[key]
-        if self.provider is not None:
-            return self.provider.get_model(key if key is not None else self.default_route)
-        return self.default if self.default is not None else agent.model
-
-    @staticmethod
-    async def validate_model(model: Any, agent: Agent) -> Model:
-        if inspect.isawaitable(model):
-            model = await model
-        if model is None:
-            raise ValueError(f"No model resolved for agent {agent.name}")
-        if not callable(getattr(model, "generate", None)):
-            raise TypeError(f"Invalid model for agent {agent.name}: expected generate()")
-        return model
-
-
-class ScriptedModel:
-    def __init__(self, responses):
-        self._responses = list(responses)
-        self._index = 0
-
-    async def generate(self, messages, tools=(), *, system=None):
-        if self._index >= len(self._responses):
-            raise RuntimeError("ScriptedModel exhausted")
-        item = self._responses[self._index]
-        self._index += 1
-        return item
-
-    def assert_complete(self):
-        if self._index != len(self._responses):
-            raise AssertionError("unused scripted responses")
+_bind_agent_types(Agent, Message, ModelResponse)

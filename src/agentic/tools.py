@@ -20,7 +20,7 @@ from .contracts import NamedRegistry, RetryStrategy, ToolCatalog
 
 if TYPE_CHECKING:
     from .agent import ToolCall
-    from .runner import RunResult
+    from .result import RunResult
     from .runtime import RunInvocation, RunNext
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model

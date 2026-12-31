@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
-from ..agent import Message, Model, ModelResponse, ModelRouter, ModelTextDelta, ScriptedModel
+from ..agent import Message, ModelResponse, ModelTextDelta
 from ..contracts import Registry
+from ..model import Model, ModelRouter
 from ..util import _alias_modules
 from .anthropic import AnthropicMessagesModel
 from .cache import CachedModel
@@ -19,16 +20,20 @@ from .output_schema import StructuredOutputModel
 from .responses import ResponsesHTTPModel, ResponsesModel
 from .spec import (
     PROVIDER_PARAMS,
+    ModelAdapterFactory,
+    ModelAdapterRegistry,
     ModelSpec,
     ProviderKind,
     SpecProvider,
     capabilities_for,
+    register_model_adapter,
     spec_from_mapping,
 )
 
 if TYPE_CHECKING:
-    from ..runner import RunResult
+    from ..result import RunResult
     from ..runtime import RunInvocation, RunNext
+    from ..testing.doubles import ScriptedModel as ScriptedModel
 
 __all__ = [
     "Model",
@@ -57,13 +62,24 @@ __all__ = [
     "ResponsesModel",
     "ResponsesHTTPModel",
     "ModelSpec",
+    "ModelAdapterFactory",
+    "ModelAdapterRegistry",
     "ProviderKind",
     "SpecProvider",
     "PROVIDER_PARAMS",
     "capabilities_for",
+    "register_model_adapter",
     "spec_from_mapping",
     "StructuredOutputModel",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "ScriptedModel":
+        from ..testing.doubles import ScriptedModel
+
+        return ScriptedModel
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class ModelTracing(Enum):

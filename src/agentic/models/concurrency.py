@@ -6,7 +6,8 @@ from copy import copy
 from dataclasses import dataclass
 from typing import Any
 
-from ..agent import Message, Model, ModelResponse, ModelTextDelta
+from ..agent import Message, ModelResponse, ModelTextDelta
+from ..model import Model
 from .fallback import ModelEndpointError
 from .output_schema import StructuredOutputModel
 

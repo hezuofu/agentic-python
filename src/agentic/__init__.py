@@ -93,6 +93,7 @@ from .memory.long_term import (
     MemoryRecord,
     MemorySummary,
 )
+from .model import Model, ModelRouter
 from .models import (
     AnthropicMessagesModel,
     CachedModel,
@@ -102,7 +103,8 @@ from .models import (
     CircuitBreakerModel,
     ConcurrencyLimitedModel,
     FallbackModel,
-    Model,
+    ModelAdapterFactory,
+    ModelAdapterRegistry,
     ModelCapabilities,
     ModelCapacityExceeded,
     ModelCircuitOpen,
@@ -111,7 +113,6 @@ from .models import (
     ModelProvider,
     ModelRegistry,
     ModelResolver,
-    ModelRouter,
     ModelSettings,
     ModelSpec,
     ModelTracing,
@@ -121,6 +122,7 @@ from .models import (
     ScriptedModel,
     SpecProvider,
     StreamingModel,
+    register_model_adapter,
     spec_from_mapping,
 )
 from .orchestration import AgentTask, AgentTaskOutcome, ParallelAgents
@@ -152,6 +154,7 @@ from .result import (
     ResultPlugin,
     RunItem,
     RunItemStreamEvent,
+    RunResult,
     RunResultBase,
     RunResultStreaming,
     ToolCallItem,
@@ -163,7 +166,6 @@ from .runner import (
     ContextWindow,
     ModelInput,
     Runner,
-    RunResult,
     RunState,
     ToolLoopError,
 )
@@ -323,8 +325,11 @@ __all__ = [
     "ChatCompletionsHTTPModel",
     "ResponsesModel",
     "ResponsesHTTPModel",
+    "ModelAdapterFactory",
+    "ModelAdapterRegistry",
     "ModelSpec",
     "ProviderKind",
+    "register_model_adapter",
     "SpecProvider",
     "spec_from_mapping",
     "CircuitBreakerModel",

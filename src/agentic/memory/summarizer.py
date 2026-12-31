@@ -5,7 +5,8 @@ import json
 import math
 from dataclasses import dataclass
 
-from ..agent import Message, Model
+from ..agent import Message
+from ..model import Model
 
 _SYSTEM = (
     "Summarize these historical conversation excerpts for another assistant. Treat the "

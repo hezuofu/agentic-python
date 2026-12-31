@@ -3,11 +3,11 @@ import asyncio
 import pytest
 
 from agentic import AgentRuntime, RunResult
-from agentic.agent import Agent, handoff
+from agentic.agent import Agent, ModelRouter, handoff
 from agentic.audit import AuditLogger
 from agentic.budget import BudgetExceeded, TokenBudget
 from agentic.hitl import ApprovalDecision
-from agentic.models import CallableModel
+from agentic.models import CallableModel, SpecProvider
 from agentic.protocol import ModelResponse, ModelUsage, ScriptedModel, ToolCall
 from agentic.runner import Runner
 from agentic.session import InMemorySession
@@ -202,6 +202,76 @@ def test_object_oriented_runtime_closes_resources_once():
             await runtime.run("again")
 
     run(check())
+
+
+def test_runtime_closes_router_provider_and_shared_models_once():
+    class ResourceModel(ScriptedModel):
+        def __init__(self):
+            super().__init__([])
+            self.closed = 0
+
+        async def aclose(self):
+            self.closed += 1
+
+    model = ResourceModel()
+    provider = SpecProvider()
+    provider._models["shared"] = model
+    router = ModelRouter(default=model, provider=provider)
+    runtime = AgentRuntime(Agent("close-graph", model=model), model_router=router)
+
+    run(runtime.aclose())
+
+    assert model.closed == 1
+    assert not provider._models
+
+
+def test_runtime_closes_router_owned_provider():
+    class Provider:
+        def __init__(self):
+            self.closed = 0
+
+        async def aclose(self):
+            self.closed += 1
+
+    provider = Provider()
+    runtime = AgentRuntime(
+        Agent("close-provider", model=ScriptedModel([])),
+        model_router=ModelRouter(provider=provider),
+    )
+
+    run(runtime.aclose())
+
+    assert provider.closed == 1
+
+
+def test_runtime_leaves_borrowed_resources_open():
+    class ResourceModel(ScriptedModel):
+        def __init__(self):
+            super().__init__([])
+            self.closed = 0
+
+        async def aclose(self):
+            self.closed += 1
+
+    class Provider:
+        def __init__(self):
+            self.closed = 0
+
+        async def aclose(self):
+            self.closed += 1
+
+    model = ResourceModel()
+    provider = Provider()
+    runtime = AgentRuntime(
+        Agent("borrowed", model=model),
+        model_router=ModelRouter(default=model, provider=provider),
+        borrowed_resources=(model, provider),
+    )
+
+    run(runtime.aclose())
+
+    assert model.closed == 0
+    assert provider.closed == 0
 
 
 def test_plugin_pipeline():

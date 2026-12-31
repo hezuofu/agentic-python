@@ -7,8 +7,9 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
-from ..agent import Message, Model, ModelResponse, ModelTextDelta
+from ..agent import Message, ModelResponse, ModelTextDelta
 from ..exceptions import ModelRefusalError
+from ..model import Model
 from .concurrency import ModelCapacityExceeded
 from .fallback import ModelEndpointError, _transient_failure
 from .output_schema import StructuredOutputModel

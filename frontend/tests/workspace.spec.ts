@@ -315,6 +315,38 @@ test('composer chooses model, permission, workdir, attachment and exposes voice 
   await expect(page.locator('.msg-attachment summary')).toContainText('notes.txt');
 });
 
+test('shows the submitted user message while the model response is pending', async ({ page }) => {
+  await page.goto('/');
+  await unlock(page);
+  await createProject(page, 'Pending message');
+
+  let releaseResponse!: () => void;
+  const responseGate = new Promise<void>((resolve) => (releaseResponse = resolve));
+  await page.route('**/v1/chat/stream*', async (route) => {
+    await responseGate;
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: [
+        'event: error',
+        'data: {"run_id":"pending-test","code":"model_unavailable"}',
+        '',
+        '',
+      ].join('\n'),
+    });
+  });
+
+  const message = 'Show this immediately while waiting';
+  await page.getByLabel('消息', { exact: true }).fill(message);
+  await page.locator('form.composer button.send-btn').click();
+  const conversation = page.locator('.conversation');
+  await expect(conversation.getByText(message, { exact: true })).toBeVisible();
+
+  releaseResponse();
+  await expect(conversation.getByRole('status')).toHaveText('model unavailable');
+  await expect(conversation.getByText(message, { exact: true })).toBeVisible();
+});
+
 test('stays locked after reload until manually connected', async ({ page, request }) => {
   await page.goto('/');
   await unlock(page);

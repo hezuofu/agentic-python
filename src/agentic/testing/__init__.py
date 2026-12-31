@@ -5,13 +5,13 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
-from ..agent import ScriptedModel
 from ..runtime import RunEngine
+from .doubles import ScriptedModel as ScriptedModel
 from .judge import JudgeEvaluationError, JudgeVerdict, LLMJudgeEvaluator
 from .trajectory import TrajectoryEvaluator, TrajectoryStep
 
 if TYPE_CHECKING:
-    from ..runner import RunResult
+    from ..result import RunResult
     from ..runtime import RunInvocation, RunNext
 
 __all__ = [

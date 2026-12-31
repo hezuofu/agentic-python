@@ -6,9 +6,9 @@ from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import partial, wraps
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
-from .agent import Agent, Message, Model, ModelResponse, ModelRouter, ModelTextDelta, ToolCall
+from .agent import Agent, Message, ModelResponse, ModelTextDelta, ToolCall
 from .checkpoints import (
     RunCheckpointError,
     SQLiteRunCheckpointStore,
@@ -42,13 +42,14 @@ from .governance import (
 )
 from .handoffs import resolve_handoff
 from .memory import Session, await_session_mutation
+from .model import Model, ModelRouter
 from .policies import RetryPolicy, evaluate
 from .result import (
     AgentUpdatedStreamEvent,
     OutputCodec,
     OutputValidationError,
     RawResponsesStreamEvent,
-    RunResult,
+    RunResult as RunResult,
     RunResultStreaming,
     StreamEvent,
     _ResultFanout,
@@ -70,6 +71,7 @@ from .tools import (
     DefaultToolAccess,
     LocalToolExecutor,
     RunContext,
+    Tool,
     ToolAccess,
     ToolErrorHandler,
     ToolExecution,
@@ -77,6 +79,7 @@ from .tools import (
     ToolExecutor,
     ToolOutputMapper,
     ToolPolicy,
+    ToolProvider,
     ToolRegistry,
     UnknownToolError,
     _active_tool,
@@ -417,8 +420,6 @@ class Runner:
             raise ValueError("max_identical_tool_batches must be a positive integer or None")
         if type(max_output_repairs) is not int or max_output_repairs < 0:
             raise ValueError("max_output_repairs must be a non-negative integer")
-        repairs = 0
-        correction: list[Message] = []
         assert state is not None
         if plan_only and state.paused:
             raise ValueError("Planning cannot resume a tool approval")
@@ -502,6 +503,264 @@ class Runner:
             account_usage,
         )
 
+        return await _RunExecution(
+            agent=current,
+            input=input,
+            state=state,
+            messages=messages,
+            items=items,
+            scope=scope,
+            batch=batch,
+            router=router,
+            context_builder=context_builder,
+            options=_RunExecutionOptions(
+                max_turns=max_turns,
+                run_control=run_control,
+                policies=policies,
+                guardrail_evaluator=guardrail_evaluator,
+                context=context,
+                session=session,
+                prepare_history=prepare_history,
+                audit=audit,
+                run_id=run_id,
+                result_factory=result_factory,
+                plan_only=plan_only,
+                output_codec=output_codec,
+                tool_registry_factory=tool_registry_factory,
+                tool_policy=tool_policy,
+                model_turn_observer=model_turn_observer,
+                tracer=tracer,
+                tracing_config=tracing_config,
+                context_budget=context_budget,
+                stream_emit=_stream_emit,
+                account_usage=account_usage,
+                max_output_repairs=max_output_repairs,
+                initial_agent=initial_agent,
+                max_handoffs=max_handoffs,
+                handoff_resolver=handoff_resolver,
+                handoff_registry=handoff_registry,
+                step_observer=step_observer,
+                trace_scope=trace_scope,
+                retry_policy=retry_policy,
+                result_journal=result_journal,
+            ),
+        ).execute()
+
+
+@dataclass(frozen=True, slots=True)
+class _RunExecutionOptions:
+    max_turns: int
+    run_control: RunControl | None
+    policies: tuple[RunPolicy, ...]
+    guardrail_evaluator: GuardrailEvaluator
+    context: Any
+    session: Session | None
+    prepare_history: Callable[[list[Message], Any], Awaitable[list[Message]]] | None
+    audit: AuditSink
+    run_id: str
+    result_factory: Callable[..., RunResult]
+    plan_only: bool
+    output_codec: OutputCodec | None
+    tool_registry_factory: Callable[..., ToolCatalog]
+    tool_policy: ToolPolicy | None
+    model_turn_observer: Callable[[Model, ModelResponse, dict[str, int | bool]], None] | None
+    tracer: TurnTracer | None
+    tracing_config: TracingConfig | None
+    context_budget: ContextBudget | None
+    stream_emit: Callable[[StreamEvent], Awaitable[None]] | None
+    account_usage: Callable[[Any], None]
+    max_output_repairs: int
+    initial_agent: Agent | None
+    max_handoffs: int
+    handoff_resolver: HandoffResolver
+    handoff_registry: Any
+    step_observer: Callable[[int, str, list[Message]], Awaitable[None]] | None
+    trace_scope: Callable[..., Any]
+    retry_policy: RetryStrategy
+    result_journal: ResultSink | None
+
+
+@dataclass(slots=True)
+class _PreparedModelTurn:
+    model: Model
+    messages: list[Message]
+    schemas: list[dict[str, Any]]
+    system: str | None
+    codec: OutputCodec | None
+    registry: ToolCatalog | None
+    visible: list[Tool]
+    context_attributes: dict[str, int | bool] | None
+
+
+class _RunExecution:
+    """Coordinate one invocation after the public runner has built its services."""
+
+    def __init__(
+        self,
+        *,
+        agent: Agent,
+        input: Any,
+        state: RunState,
+        messages: list[Any],
+        items: list[Any],
+        scope: RunContext[Any],
+        batch: _ToolBatch,
+        router: ModelRouting,
+        context_builder: ContextBuilder,
+        options: _RunExecutionOptions,
+    ) -> None:
+        self.current = agent
+        self.input = input
+        self.state = state
+        self.messages = messages
+        self.items = items
+        self.scope = scope
+        self.batch = batch
+        self.router = router
+        self.context_builder = context_builder
+        self.options = options
+
+    async def _drain_run_control(self, current: Agent, messages: list[Message]) -> None:
+        options = self.options
+        if options.run_control is None:
+            return
+        for text in options.run_control.drain():
+            for policy in options.policies:
+                await policy.check_input(options.context, current, text)
+            await options.guardrail_evaluator(
+                current.input_guardrails, options.context, current, text
+            )
+            steer = Message("user", text)
+            messages.append(steer)
+            if options.session is not None:
+                await options.session.add_items([steer])
+
+    def _run_control_pending(self) -> bool:
+        control = self.options.run_control
+        if control is None:
+            return False
+        control.check()
+        return control.pending
+
+    async def _prepare_model_turn(
+        self,
+        current: Agent,
+        active_model: Model,
+        messages: list[Message],
+        correction: list[Message],
+        catalogs: dict[int, tuple[Agent, ToolCatalog]],
+    ) -> _PreparedModelTurn:
+        options = self.options
+        state = self.state
+        scope = self.scope
+        scope.agent, scope.turn = current, state.turn
+        prompt = self.context_builder.build(scope, list(messages))
+        if inspect.isawaitable(prompt):
+            prompt = await prompt
+        if not isinstance(prompt, ModelInput):
+            raise TypeError("Context builder must return ModelInput")
+        codec = options.output_codec if options.output_codec is not None else current.output_codec
+        system = prompt.system
+        hint: str | Awaitable[str] = ""
+        if codec is not None:
+            bind_model = getattr(codec, "bind_model", None)
+            if callable(bind_model):
+                active_model = bind_model(active_model)
+            hint = codec.instructions(scope)
+            if inspect.isawaitable(hint):
+                hint = await hint
+            if not isinstance(hint, str):
+                raise TypeError("Output instructions must be text")
+            system = "\n".join(filter(None, (system, hint)))
+        registry = None
+        visible: list[Tool] = []
+        if not options.plan_only:
+            if id(current) not in catalogs:
+                registry = options.tool_registry_factory(current.tools)
+                await collect_tools(registry, cast(list[ToolProvider], current.tool_sets))
+                catalogs[id(current)] = (current, registry)
+            else:
+                registry = catalogs[id(current)][1]
+            visible = [
+                tool
+                for tool in registry.as_function_tools()
+                if not correction
+                and _tool_allowed(current.name, tool.name)
+                and await tool_enabled(scope, tool, options.tool_policy)
+            ]
+        model_messages = prompt.messages + correction
+        schemas = [tool.schema() for tool in visible]
+        if options.context_budget is not None:
+            model_messages = options.context_budget.fit(
+                active_model, prompt.messages, schemas, system=system, repair=correction
+            )
+        context_attributes = None
+        if options.model_turn_observer is not None or (
+            options.tracer is not None
+            and options.tracing_config
+            and options.tracing_config.get("include_model_spans")
+            and options.tracing_config.get("include_context_manifest")
+        ):
+            context_attributes = context_manifest(
+                model_messages,
+                messages_before_budget=len(prompt.messages) + len(correction),
+                tool_count=len(schemas),
+                repair_count=len(correction),
+                builder_instructions=bool(prompt.system),
+                codec_instructions=bool(hint),
+            )
+        return _PreparedModelTurn(
+            active_model,
+            model_messages,
+            schemas,
+            system,
+            codec,
+            registry,
+            visible,
+            context_attributes,
+        )
+
+    async def execute(self) -> RunResult:
+        input = self.input
+        state = self.state
+        current = self.current
+        messages = self.messages
+        items = self.items
+        scope = self.scope
+        batch = self.batch
+        router = self.router
+        options = self.options
+
+        max_turns = options.max_turns
+        run_control = options.run_control
+        policies = options.policies
+        guardrail_evaluator = options.guardrail_evaluator
+        context = options.context
+        session = options.session
+        prepare_history = options.prepare_history
+        audit = options.audit
+        run_id = options.run_id
+        result_factory = options.result_factory
+        plan_only = options.plan_only
+        tool_registry_factory = options.tool_registry_factory
+        model_turn_observer = options.model_turn_observer
+        tracer = options.tracer
+        tracing_config = options.tracing_config
+        context_budget = options.context_budget
+        stream_emit = options.stream_emit
+        account_usage = options.account_usage
+        max_output_repairs = options.max_output_repairs
+        initial_agent = options.initial_agent
+        max_handoffs = options.max_handoffs
+        handoff_resolver = options.handoff_resolver
+        handoff_registry = options.handoff_registry
+        step_observer = options.step_observer
+        trace_scope = options.trace_scope
+        retry_policy = options.retry_policy
+        result_journal = options.result_journal
+
+        repairs = 0
+        correction: list[Message] = []
         if state.paused:
             if run_control is not None:
                 run_control.check()
@@ -516,7 +775,7 @@ class Runner:
                 registry = pending.get("registry")
                 if registry is None:
                     registry = tool_registry_factory(current.tools)
-                    await collect_tools(registry, current.tool_sets)
+                    await collect_tools(registry, cast(list[ToolProvider], current.tool_sets))
                 await batch.execute(
                     current,
                     pending.get("remaining", [pending["tool_call"]]),
@@ -557,15 +816,7 @@ class Runner:
 
         catalogs: dict[int, tuple[Agent, ToolCatalog]] = {}
         while state.turn < max_turns:
-            if run_control is not None:
-                for text in run_control.drain():
-                    for policy in policies:
-                        await policy.check_input(context, current, text)
-                    await guardrail_evaluator(current.input_guardrails, context, current, text)
-                    steer = Message("user", text)
-                    messages.append(steer)
-                    if session is not None:
-                        await session.add_items([steer])
+            await self._drain_run_control(current, messages)
             if step_observer is not None:
                 await step_observer(state.turn, current.name, list(messages))
             try:
@@ -585,64 +836,19 @@ class Runner:
                 with trace_scope(
                     tracer, tracing_config, agent=current.name, turn=state.turn, run_id=run_id
                 ):
-                    scope.agent, scope.turn = current, state.turn
-                    prompt = context_builder.build(scope, list(messages))
-                    if inspect.isawaitable(prompt):
-                        prompt = await prompt
-                    if not isinstance(prompt, ModelInput):
-                        raise TypeError("Context builder must return ModelInput")
-                    codec = output_codec if output_codec is not None else current.output_codec
-                    system = prompt.system
-                    hint: str | Awaitable[str] = ""
-                    if codec is not None:
-                        bind_model = getattr(codec, "bind_model", None)
-                        if callable(bind_model):
-                            active_model = bind_model(active_model)
-                        hint = codec.instructions(scope)
-                        if inspect.isawaitable(hint):
-                            hint = await hint
-                        if not isinstance(hint, str):
-                            raise TypeError("Output instructions must be text")
-                        system = "\n".join(filter(None, (system, hint)))
-                    registry = None
-                    visible = []
-                    if not plan_only:
-                        if id(current) not in catalogs:
-                            registry = tool_registry_factory(current.tools)
-                            await collect_tools(registry, current.tool_sets)
-                            catalogs[id(current)] = (current, registry)
-                        else:
-                            registry = catalogs[id(current)][1]
-                        visible = [
-                            tool
-                            for tool in registry.as_function_tools()
-                            if not correction
-                            and _tool_allowed(current.name, tool.name)
-                            and await tool_enabled(scope, tool, tool_policy)
-                        ]
-                    model_messages = prompt.messages + correction
-                    schemas = [tool.schema() for tool in visible]
-                    if context_budget is not None:
-                        model_messages = context_budget.fit(
-                            active_model, prompt.messages, schemas, system=system, repair=correction
-                        )
-                    context_attributes = None
-                    if model_turn_observer is not None or (
-                        tracer is not None
-                        and tracing_config
-                        and tracing_config.get("include_model_spans")
-                        and tracing_config.get("include_context_manifest")
-                    ):
-                        context_attributes = context_manifest(
-                            model_messages,
-                            messages_before_budget=len(prompt.messages) + len(correction),
-                            tool_count=len(schemas),
-                            repair_count=len(correction),
-                            builder_instructions=bool(prompt.system),
-                            codec_instructions=bool(hint),
-                        )
-                    stream = getattr(active_model, "stream", None) if _stream_emit else None
-                    if _stream_emit is not None and callable(stream):
+                    prepared = await self._prepare_model_turn(
+                        current, active_model, messages, correction, catalogs
+                    )
+                    active_model = prepared.model
+                    model_messages = prepared.messages
+                    schemas = prepared.schemas
+                    system = prepared.system
+                    codec = prepared.codec
+                    registry = prepared.registry
+                    visible = prepared.visible
+                    context_attributes = prepared.context_attributes
+                    stream = getattr(active_model, "stream", None) if stream_emit else None
+                    if stream_emit is not None and callable(stream):
                         response = await _trace_model_call(
                             tracer,
                             tracing_config,
@@ -652,7 +858,7 @@ class Runner:
                             model_messages,
                             schemas,
                             system,
-                            _stream_emit,
+                            stream_emit,
                             run_id,
                             state.turn,
                             expose_deltas=not (current.output_guardrails or policies or codec),
@@ -674,7 +880,11 @@ class Runner:
                                 context_attributes=context_attributes,
                             )
                         response = await state.call(
-                            retry_policy, generate, model_messages, schemas, system=system
+                            retry_policy,
+                            generate,
+                            model_messages,
+                            schemas,
+                            system=system,
                         )
                     account_usage(response.usage)
                     if model_turn_observer is not None:
@@ -689,10 +899,8 @@ class Runner:
                                 "agentic.context.input_limit": context_budget.input_limit,
                             }
                         model_turn_observer(active_model, response, context_attributes)
-                    if run_control is not None:
-                        run_control.check()
-                        if run_control.pending:
-                            continue
+                    if self._run_control_pending():
+                        continue
                     if plan_only and (response.tool_calls or response.handoff):
                         raise OutputValidationError("Planning cannot invoke tools or hand off")
                     await audit.record(
@@ -719,8 +927,8 @@ class Runner:
                         current = target
                         if result_journal is not None:
                             await result_journal.handoff_completed(target.name)
-                        if _stream_emit is not None:
-                            await _stream_emit(AgentUpdatedStreamEvent(target))
+                        if stream_emit is not None:
+                            await stream_emit(AgentUpdatedStreamEvent(target))
                         state.history = messages
                         state.agent_name = current.name
                         continue
@@ -760,10 +968,8 @@ class Runner:
                     )
                     for policy in policies:
                         await policy.check_output(context, current, output)
-                    if run_control is not None:
-                        run_control.check()
-                        if run_control.pending:
-                            continue
+                    if self._run_control_pending():
+                        continue
                     final_message = Message("assistant", response.text)
                     messages.append(final_message)
                     if session is not None:
@@ -771,7 +977,7 @@ class Runner:
                     state.done = True
                     state.history = messages
                     await audit.record("run.completed", run_id, agent=current.name)
-                    if result_journal is not None:
+                    if (result_journal := options.result_journal) is not None:
                         await result_journal.message(response.text)
                     return result_factory(output, current, items, dict(state.usage), state)
             except Exception as exc:

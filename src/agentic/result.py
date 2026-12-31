@@ -14,7 +14,8 @@ from jsonschema import Draft202012Validator
 from pydantic import TypeAdapter, ValidationError
 from referencing import Registry
 
-from .agent import Agent, Message, Model, ModelResponse as ModelResponse, ToolCall
+from .agent import Agent, Message, ModelResponse as ModelResponse, ToolCall
+from .model import Model
 from .models.output_schema import StructuredOutputModel, strict_output_schema
 from .tools import RunContext
 

@@ -1370,7 +1370,13 @@ export function Conversation({
   const follow = useRef(true);
   const blocked = busy || Boolean(run?.approval);
   const isHome = !history && !run && !draft && !task;
-  const entries = useMemo(() => parseThread(history?.history ?? []), [history]);
+  const entries = useMemo(() => {
+    const parsed = parseThread(history?.history ?? []);
+    if (run?.input && !run.result) {
+      parsed.push(parseUserMessage(run.input, history?.history.length ?? parsed.length));
+    }
+    return parsed;
+  }, [history, run?.input, run?.result]);
   const railItems = useMemo(
     () =>
       entries.map((entry, ordinal) => ({
@@ -1464,7 +1470,8 @@ export function Conversation({
   );
   const liveVisible = Boolean(
     run &&
-    (run.trace.length ||
+    (run.input ||
+      run.trace.length ||
       run.transcript ||
       run.approval ||
       run.controllable ||

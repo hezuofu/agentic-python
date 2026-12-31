@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
-from ..agent import Message, Model, ModelResponse, ModelTextDelta
+from ..agent import Message, ModelResponse, ModelTextDelta
+from ..model import Model
 from ..tenancy import current_principal
 from .output_schema import StructuredOutputModel
 

@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from ..agent import Message, Model, ModelResponse
+from ..agent import Message, ModelResponse
+from ..model import Model
 
 if TYPE_CHECKING:
     from ..result import RunResult

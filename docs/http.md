@@ -145,8 +145,10 @@ emit `run_started` once the run can accept control requests. Use that event's
 
 `api.server:create_server` enables authenticated projects, sessions, approval
 checkpoints, and artifact storage. Start it from the repository root with the
-same model settings as the chat API. Set `AGENTIC_API_TOKEN` to a random secret
-of at least 32 characters. `AGENTIC_API_HOME` defaults to `.agentic-data`.
+same model settings as the chat API. If `AGENTIC_API_TOKEN` is unset, the server
+creates and reuses a local token in `AGENTIC_API_HOME` (default `.agentic-data`).
+Set `AGENTIC_API_TOKEN` only when supplying a stable token explicitly; the token
+also protects credentials stored in the local database.
 
 ```console
 python -m uvicorn api.server:create_server --factory --env-file .env --host 127.0.0.1 --port 8000
@@ -204,13 +206,10 @@ npm --prefix ./frontend run build
 ```
 
 Start the server above, then visit `/` on port `8000`. On loopback the server
-exposes `GET /v1/local-session` so the browser connects automatically with the
-configured API token, shows every screen immediately, and persists the token in
-`localStorage` across reloads. Other clients still need
-`Authorization: Bearer <AGENTIC_API_TOKEN>`, and the token can be cleared with
-the lock control. The server serves the compiled client and API from the same
-origin. Model credentials stay on the server. Locking the workspace disables
-automatic sign-in in that tab until you reconnect, including across reloads.
+exposes `GET /v1/local-session` so the browser connects automatically and shows
+every screen immediately. Other clients still need
+`Authorization: Bearer <AGENTIC_API_TOKEN>`. The server serves the compiled
+client and API from the same origin. Model credentials stay on the server.
 
 Workspace settings supply the model and working-directory hint for new chats.
 An explicit model preference takes precedence over the chosen profile's model,
@@ -232,10 +231,10 @@ footer renames or deletes the selected project, which removes its sessions,
 versions and run links. Search hits carry the matching message index, so opening
 one lands on that message with the keyword highlighted in the find bar.
 
-Once an open chat holds five or more questions, the sidebar lists them under a
-collapsible 本对话 block; picking one scrolls that message to the top and marks
-it briefly. The block is folded away for short chats, and its open/closed state
-persists in `agentic.sidebar.outline`.
+Once an open chat holds five or more messages, the left edge of the thread column
+shows a rail with one tick per message; the tick nearest the top of the reading
+area stays darker, hovering a tick previews that message, and picking one scrolls
+it to the top. Short chats keep the rail hidden so it never competes with the text.
 
 The web client is a three-column workspace: a sidebar with search, projects,
 chat history, scheduled tasks and capability screens (`#/schedules`,

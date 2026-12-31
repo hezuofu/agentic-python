@@ -1,3 +1,4 @@
+import os
 import secrets
 
 import pytest
@@ -50,3 +51,22 @@ def test_web_factory_enables_authenticated_projects_and_mounts_built_assets(
             assert client.get("/client.js").text == "/* agentic client */"
         else:
             assert home.status_code == 404
+
+
+def test_web_factory_reuses_generated_token_when_not_configured(monkeypatch, tmp_path):
+    monkeypatch.delenv("AGENTIC_API_TOKEN", raising=False)
+    monkeypatch.setenv("AGENTIC_API_HOME", str(tmp_path / "web-data"))
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<title>Agentic</title>", encoding="utf-8")
+    monkeypatch.setattr(server, "_WEB_DIST", dist)
+    factory = import_from_string("api.server:create_server")
+
+    with TestClient(factory()) as first:
+        token = first.get("/v1/local-session").json()["token"]
+        assert os.environ["AGENTIC_API_TOKEN"] == token
+    with TestClient(factory()) as second:
+        assert second.get("/v1/local-session").json()["token"] == token
+        assert os.environ["AGENTIC_API_TOKEN"] == token
+
+    assert (tmp_path / "web-data" / ".api-token").read_text(encoding="utf-8") == token

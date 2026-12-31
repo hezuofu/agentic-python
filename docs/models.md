@@ -6,8 +6,13 @@ and the parameters behind it stay operator-owned. Renaming a vendor model or
 moving it to another endpoint does not change the route, so stored conversations
 keep working.
 
+The provider-neutral `Model` protocol and `ModelRouter` are defined in
+`agentic.model`. The deterministic `ScriptedModel` test double is defined in
+`agentic.testing`. Existing top-level, `agentic.agent`, `agentic.models` and
+`agentic.protocol` imports remain as compatibility aliases.
+
 ```python
-from agentic import Agent, AgentRuntime, ModelSpec, SpecProvider
+from agentic import Agent, AgentRuntime, ModelRouter, ModelSpec, SpecProvider
 
 provider = SpecProvider(
     [
@@ -37,11 +42,16 @@ provider = SpecProvider(
     default_route="chat-default",
 )
 
-runtime = AgentRuntime(Agent("assistant", model=provider.get_model()))
+router = ModelRouter(provider=provider)
+runtime = AgentRuntime(Agent("assistant"), model_router=router)
 ```
 
 `SpecProvider` builds each route at most once, resolves the default route when a
 turn names none, and `await provider.aclose()` closes the adapters it built.
+When a provider is attached through `ModelRouter`, `AgentRuntime.aclose()` closes
+the provider, routed models and built adapters with shared deduplication. Runtime
+resources are closed by default; pass externally managed objects in
+`borrowed_resources=(provider,)` when the caller retains their lifecycle.
 
 ## Protocols
 
@@ -59,6 +69,40 @@ deltas, refusals and usage accounting. `FallbackModel`, `CachedModel`,
 Use `ChatCompletionsModel` and `ResponsesModel` in new code. The old names
 `ChatCompletionsHTTPModel` and `ResponsesHTTPModel` remain importable as aliases
 for the same classes. `AnthropicMessagesModel` is unchanged.
+
+## Custom protocol adapters
+
+Third-party HTTP(S) wire protocols can be added without changing `ModelSpec` or
+its `build()` method. Implement `ModelAdapterFactory`, then explicitly register
+an instance before constructing specs:
+
+```python
+from agentic import register_model_adapter
+
+class CustomAdapterFactory:
+    provider = "custom_protocol"
+    params = frozenset({"timeout"})
+    capabilities = {
+        "streaming": False,
+        "tools": False,
+        "vision": False,
+        "json_schema": False,
+    }
+
+    def validate_params(self, params):
+        pass  # Add protocol-specific validation here.
+
+    def build(self, spec, api_key):
+        return CustomModel(spec.base_url, spec.model, api_key, **spec.params)
+
+register_model_adapter(CustomAdapterFactory())
+```
+
+The factory declares supported parameter names and default capabilities.
+`ModelSpec(provider="custom_protocol", ...)` then uses the same route
+validation, parameter checks, capability overrides and `SpecProvider` caching as
+the built-in protocols. Registration is process-wide and duplicate provider
+names are rejected; packages are never scanned or imported automatically.
 
 ## Parameters per protocol
 

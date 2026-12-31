@@ -5,8 +5,9 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from copy import deepcopy
 from typing import Any
 
-from ..agent import Message, Model, ModelResponse, ModelTextDelta
+from ..agent import Message, ModelResponse, ModelTextDelta
 from ..exceptions import ModelRefusalError
+from ..model import Model
 from .output_schema import StructuredOutputModel
 
 

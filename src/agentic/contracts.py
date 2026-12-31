@@ -8,9 +8,10 @@ from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, runtime_check
 from typing_extensions import Self
 
 if TYPE_CHECKING:
-    from .agent import Agent, Message, Model, ToolCall
+    from .agent import Agent, Message, ToolCall
     from .governance import ApprovalDecision, ApprovalRequest
     from .memory.long_term import MemoryRecord
+    from .model import Model
     from .result import RunResult
     from .runtime import RunEngine, RunInvocation
     from .tools import Tool

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from .agent import Message, Model, ModelResponse as _Response, ModelUsage, ToolCall as _Call
+from .agent import Message, ModelResponse as _Response, ModelUsage, ToolCall as _Call
+from .model import Model
 
 __all__ = ["Message", "Model", "ModelResponse", "ModelUsage", "Role", "ToolCall"]
 Role = Literal["system", "user", "assistant", "tool"]

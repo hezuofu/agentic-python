@@ -2,21 +2,30 @@
 
 from __future__ import annotations
 
-import inspect
 import os
 import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import Any, Protocol
 
-from ..agent import Model
+from .._resources import _ResourceScope
+from ..model import Model
 from .anthropic import AnthropicMessagesModel
 from .http import ChatCompletionsModel
 from .responses import ResponsesModel
 from .wire import validate_base_url
 
-__all__ = ["PROVIDER_PARAMS", "ModelSpec", "ProviderKind", "SpecProvider", "spec_from_mapping"]
+__all__ = [
+    "PROVIDER_PARAMS",
+    "ModelAdapterFactory",
+    "ModelAdapterRegistry",
+    "ModelSpec",
+    "ProviderKind",
+    "SpecProvider",
+    "register_model_adapter",
+    "spec_from_mapping",
+]
 
 _ROUTE = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/")
 
@@ -97,13 +106,59 @@ def validate_provider_params(provider: ProviderKind, params: Mapping[str, Any]) 
 
 def capabilities_for(provider: str | ProviderKind) -> dict[str, bool]:
     """Return the protocol's default capability set for a provider."""
-    kind = ProviderKind(provider)
-    return {
-        "streaming": True,
-        "tools": True,
-        "vision": False,
-        "json_schema": kind is not ProviderKind.ANTHROPIC,
-    }
+    return dict(_MODEL_ADAPTERS.resolve(provider).capabilities)
+
+
+def _provider_name(provider: str | ProviderKind) -> str:
+    return provider.value if isinstance(provider, ProviderKind) else str(provider)
+
+
+class ModelAdapterFactory(Protocol):
+    """Build and describe one model wire protocol."""
+
+    @property
+    def provider(self) -> str: ...
+
+    @property
+    def params(self) -> frozenset[str]: ...
+
+    @property
+    def capabilities(self) -> Mapping[str, bool]: ...
+
+    def validate_params(self, params: Mapping[str, Any]) -> None: ...
+
+    def build(self, spec: ModelSpec, api_key: str | None) -> Model: ...
+
+
+class ModelAdapterRegistry:
+    """Explicit registry of model protocol factories."""
+
+    def __init__(self) -> None:
+        self._factories: dict[str, ModelAdapterFactory] = {}
+
+    def register(self, factory: ModelAdapterFactory) -> ModelAdapterFactory:
+        name = _provider_name(factory.provider)
+        if not name:
+            raise ValueError("model adapter provider cannot be empty")
+        if name in self._factories:
+            raise ValueError(f"Duplicate model adapter: {name}")
+        self._factories[name] = factory
+        return factory
+
+    def resolve(self, provider: str | ProviderKind) -> ModelAdapterFactory:
+        name = _provider_name(provider)
+        try:
+            return self._factories[name]
+        except KeyError:
+            raise ValueError(f"unknown provider: {name}") from None
+
+
+_MODEL_ADAPTERS = ModelAdapterRegistry()
+
+
+def register_model_adapter(factory: ModelAdapterFactory) -> ModelAdapterFactory:
+    """Register a process-wide protocol factory before constructing its specs."""
+    return _MODEL_ADAPTERS.register(factory)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +173,7 @@ class ModelSpec:
     route: str
     model: str
     base_url: str
-    provider: ProviderKind = ProviderKind.CHAT_COMPLETIONS
+    provider: ProviderKind | str = ProviderKind.CHAT_COMPLETIONS
     api_key: str | None = field(default=None, repr=False)
     api_key_env: str | None = None
     display_name: str | None = None
@@ -129,9 +184,11 @@ class ModelSpec:
     def __post_init__(self) -> None:
         if not isinstance(self.provider, ProviderKind):
             try:
-                object.__setattr__(self, "provider", ProviderKind(self.provider))
+                provider: ProviderKind | str = ProviderKind(self.provider)
             except ValueError:
-                raise ValueError(f"unknown provider: {self.provider!r}") from None
+                provider = str(self.provider)
+            object.__setattr__(self, "provider", provider)
+        factory = _MODEL_ADAPTERS.resolve(self.provider)
         if not isinstance(self.route, str) or not 1 <= len(self.route) <= 128:
             raise ValueError("route must contain 1 to 128 characters")
         if not set(self.route) <= _ROUTE or self.route[0] in "._:/":
@@ -149,7 +206,12 @@ class ModelSpec:
             not isinstance(self.api_key_env, str) or not self.api_key_env.strip()
         ):
             raise ValueError("api_key_env must name an environment variable")
-        validate_provider_params(self.provider, self.params)
+        unknown = set(self.params) - factory.params
+        if unknown:
+            raise ValueError(
+                f"params not supported by {_provider_name(self.provider)}: {sorted(unknown)}"
+            )
+        factory.validate_params(self.params)
         object.__setattr__(self, "params", dict(self.params))
         object.__setattr__(self, "capabilities", dict(self.capabilities))
 
@@ -170,40 +232,80 @@ class ModelSpec:
     def build(self) -> Model:
         """Build the adapter for this spec; secrets are read at call time."""
         key = self._key()
-        params = dict(self.params)
-        base_url = self.base_url.rstrip("/")
-        if self.provider is ProviderKind.ANTHROPIC:
-            return AnthropicMessagesModel(
-                base_url=base_url,
-                api_key=key,
-                model=self.model,
-                max_tokens=params.pop("max_tokens", 4096),
-                **params,
-            )
-        if self.provider is ProviderKind.RESPONSES:
-            return ResponsesModel(
-                base_url=base_url,
-                api_key=key,
-                model=self.model,
-                **params,
-            )
-        return ChatCompletionsModel(
-            base_url=base_url,
-            api_key=key,
-            model=self.model,
-            **params,
-        )
+        return _MODEL_ADAPTERS.resolve(self.provider).build(self, key)
 
     def view(self, *, default: bool = False) -> dict[str, Any]:
         return {
             "route": self.route,
-            "provider": self.provider.value,
+            "provider": _provider_name(self.provider),
             "model": self.model,
             "display_name": self.display_name or self.route,
             "description": self.description,
             "capabilities": self.effective_capabilities,
             "default": default,
         }
+
+
+class _BuiltinAdapterFactory:
+    def __init__(self, provider: ProviderKind) -> None:
+        self.provider = provider
+        self.params = PROVIDER_PARAMS[provider.value]
+        self.capabilities = {
+            "streaming": True,
+            "tools": True,
+            "vision": False,
+            "json_schema": provider is not ProviderKind.ANTHROPIC,
+        }
+
+    def validate_params(self, params: Mapping[str, Any]) -> None:
+        validate_provider_params(self.provider, params)
+
+    def build(self, spec: ModelSpec, api_key: str | None) -> Model:
+        raise NotImplementedError
+
+
+class _ChatCompletionsAdapterFactory(_BuiltinAdapterFactory):
+    def build(self, spec: ModelSpec, api_key: str | None) -> Model:
+        assert api_key is not None
+        return ChatCompletionsModel(
+            base_url=spec.base_url.rstrip("/"),
+            api_key=api_key,
+            model=spec.model,
+            **dict(spec.params),
+        )
+
+
+class _AnthropicAdapterFactory(_BuiltinAdapterFactory):
+    def build(self, spec: ModelSpec, api_key: str | None) -> Model:
+        assert api_key is not None
+        params = dict(spec.params)
+        return AnthropicMessagesModel(
+            base_url=spec.base_url.rstrip("/"),
+            api_key=api_key,
+            model=spec.model,
+            max_tokens=params.pop("max_tokens", 4096),
+            **params,
+        )
+
+
+class _ResponsesAdapterFactory(_BuiltinAdapterFactory):
+    def build(self, spec: ModelSpec, api_key: str | None) -> Model:
+        assert api_key is not None
+        return ResponsesModel(
+            base_url=spec.base_url.rstrip("/"),
+            api_key=api_key,
+            model=spec.model,
+            **dict(spec.params),
+        )
+
+
+for _provider in ProviderKind:
+    _factory_type = {
+        ProviderKind.CHAT_COMPLETIONS: _ChatCompletionsAdapterFactory,
+        ProviderKind.ANTHROPIC: _AnthropicAdapterFactory,
+        ProviderKind.RESPONSES: _ResponsesAdapterFactory,
+    }[_provider]
+    _MODEL_ADAPTERS.register(_factory_type(_provider))
 
 
 class SpecProvider:
@@ -256,15 +358,13 @@ class SpecProvider:
             self._models[route] = model
         return model
 
-    async def aclose(self) -> None:
-        for model in self._models.values():
-            closer = getattr(model, "aclose", None) or getattr(model, "close", None)
-            if closer is None:
-                continue
-            result = closer()
-            if inspect.isawaitable(result):
-                await result
+    async def _close_with(self, scope: Any) -> None:
+        for model in tuple(self._models.values()):
+            await scope.close(model)
         self._models.clear()
+
+    async def aclose(self) -> None:
+        await _ResourceScope().aclose(self)
 
     def __len__(self) -> int:
         return len(self._specs)
@@ -294,7 +394,7 @@ def spec_from_mapping(payload: Mapping[str, Any]) -> ModelSpec:
         route=str(payload["route"]),
         model=str(payload["model"]),
         base_url=str(payload["base_url"]),
-        provider=ProviderKind(payload.get("provider", ProviderKind.CHAT_COMPLETIONS.value)),
+        provider=payload.get("provider", ProviderKind.CHAT_COMPLETIONS.value),
         api_key=payload.get("api_key"),
         api_key_env=payload.get("api_key_env"),
         display_name=payload.get("display_name"),

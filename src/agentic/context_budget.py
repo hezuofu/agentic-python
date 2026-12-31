@@ -5,7 +5,8 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, is_dataclass, replace
 from typing import Any, Protocol
 
-from .agent import Message, Model
+from .agent import Message
+from .model import Model
 
 
 class RequestTokenCounter(Protocol):

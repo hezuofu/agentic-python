@@ -3,7 +3,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from math import isfinite
 
-from agentic.agent import Model, ModelResponse, ModelTextDelta, ToolCall
+from agentic.agent import ModelResponse, ModelTextDelta, ToolCall
+from agentic.model import Model
 from agentic.result import (
     AgentUpdatedStreamEvent,
     RawResponsesStreamEvent,

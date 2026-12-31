@@ -6,6 +6,12 @@
 - `src/api/` is the sibling FastAPI package. Wire services in `main.py`, share authentication in `dependencies.py`, declare endpoints in `routers/`, define Pydantic request and response models in `schemas/`, and keep runtime coordination and persistence in `services/`.
 - `tests/` covers the runtime and loopback protocols. `integration_tests/` covers external services. `docs/` and `examples/` contain the site sources and runnable samples. `frontend/` is the independent React, TypeScript, and Vite workspace.
 
+## User Data Ownership
+
+- Each authenticated user has one implicit private area, like a personal root folder. A workspace is an internal data boundary, not a separate domain entity or a user-facing feature. Do not add workspace creation, listing, switching, or management.
+- Projects, conversations, tasks, generated artifacts, and knowledge documents belong to that user's area. Projects organize data inside the area; they are not isolation boundaries. Conversations without a project still belong to their user.
+- Derive ownership and access from the authenticated `(tenant_id, subject)` on the server. Do not accept a client-supplied `workspace_id` to select or authorize the user's area. Internal names such as `WorkspaceStore` do not imply a separate workspace entity.
+
 ## Development Commands
 
 Python 3.10 or newer is required. Run these commands from the repository root:

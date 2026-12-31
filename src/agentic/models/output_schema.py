@@ -3,7 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Protocol, runtime_checkable
 
-from ..agent import Model
+from ..model import Model
 
 
 @runtime_checkable

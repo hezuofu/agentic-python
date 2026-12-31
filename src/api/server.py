@@ -1,6 +1,7 @@
 """Assemble the API server with the bundled web client."""
 
 import os
+import secrets
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -27,10 +28,40 @@ from api.services.workspace_files import WorkspaceFiles
 _WEB_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
+def _api_token(root: Path) -> str:
+    configured = os.environ.get("AGENTIC_API_TOKEN", "").strip()
+    token_path = root / ".api-token"
+    if configured:
+        os.environ["AGENTIC_API_TOKEN"] = configured
+        if not token_path.exists():
+            try:
+                descriptor = os.open(token_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                with os.fdopen(descriptor, "w", encoding="utf-8") as token_file:
+                    token_file.write(configured)
+        return configured
+
+    try:
+        descriptor = os.open(token_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        token = token_path.read_text(encoding="utf-8").strip()
+        if not token:
+            raise RuntimeError("The local API token file is empty") from None
+        os.environ["AGENTIC_API_TOKEN"] = token
+        return token
+    token = secrets.token_urlsafe(32)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as token_file:
+        token_file.write(token)
+    os.environ["AGENTIC_API_TOKEN"] = token
+    return token
+
+
 def create_server() -> FastAPI:
-    token = os.environ["AGENTIC_API_TOKEN"]
     root = Path(os.getenv("AGENTIC_API_HOME", ".agentic-data")).resolve()
     root.mkdir(parents=True, exist_ok=True)
+    token = _api_token(root)
     skill_root = os.environ.get("AGENTIC_SKILLS_DIR", "").strip()
     skill_names = [
         name.strip() for name in os.environ.get("AGENTIC_SKILLS", "").split(",") if name.strip()

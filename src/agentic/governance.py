@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 from .contracts import ApprovalService, AuditSink
 
 if TYPE_CHECKING:
-    from .runner import RunResult
+    from .result import RunResult
     from .runtime import RunInvocation, RunNext
 
 

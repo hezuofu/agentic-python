@@ -14,8 +14,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from ..agent import Agent, Model, ModelResponse, ScriptedModel, ToolCall
+from ..agent import Agent, ModelResponse, ToolCall
 from ..governance import ApprovalDecision, TokenBudget
+from ..model import Model
 from ..models import ChatCompletionsModel
 from ..policies import RetryPolicy
 from ..result import ResultPlugin
@@ -29,6 +30,7 @@ from . import (
     TrajectoryEvaluator,
     TrajectoryStep,
 )
+from .doubles import ScriptedModel
 
 SUITE_VERSION = "agentic-local-v2"
 _INSTRUCTIONS = (

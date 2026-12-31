@@ -4,7 +4,8 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, fields, replace
 from typing import Any, Protocol
 
-from .agent import Agent, Message, Model, ModelRouter
+from ._resources import _ResourceScope
+from .agent import Agent, Message
 from .context_budget import ContextBudget
 from .contracts import (
     ApprovalService,
@@ -23,8 +24,9 @@ from .contracts import (
 )
 from .governance import TokenBudget
 from .memory import InMemorySession, Session
-from .result import OutputCodec, RunResultStreaming
-from .runner import ContextBuilder, Runner, RunResult, RunState
+from .model import Model
+from .result import OutputCodec, RunResult, RunResultStreaming
+from .runner import ContextBuilder, Runner, RunState
 from .tenancy import TenantAccessDenied, _check_agent, current_principal
 from .tools import (
     RunContext,
@@ -262,7 +264,11 @@ class PluginPipeline:
 
 
 class AgentRuntime:
-    """Object-oriented facade for configuring and executing an agent graph."""
+    """Object-oriented facade for configuring and executing an agent graph.
+
+    Runtime resources are closed by default. Pass externally managed objects in
+    ``borrowed_resources`` to keep them open when this runtime closes.
+    """
 
     def __init__(
         self,
@@ -278,6 +284,7 @@ class AgentRuntime:
         engine: RunEngine | None = None,
         components: RuntimeComponents | ComponentRegistry | None = None,
         plugins: Iterable[RuntimePlugin] | PluginRegistry = (),
+        borrowed_resources: Iterable[Any] = (),
     ):
         self.agent = agent
         explicit = {
@@ -311,6 +318,7 @@ class AgentRuntime:
             factory = PluginPipeline
         self.pipeline = factory(self.plugins)
         _require_methods(self.pipeline, "pipeline", ("execute",))
+        self._borrowed_resources = tuple(borrowed_resources)
         self._closed = False
 
     async def run(
@@ -355,7 +363,7 @@ class AgentRuntime:
         return RunResultStreaming._start(lambda emit: self.run(input, _stream_emit=emit, **options))
 
     async def aclose(self) -> None:
-        """Close owned model, routed models, and session resources once."""
+        """Close runtime-owned resources once, preserving caller-owned resources."""
         if self._closed:
             return
         self._closed = True
@@ -368,28 +376,8 @@ class AgentRuntime:
         ]
         if getattr(self.agent, "model", None) is not None:
             resources.append(self.agent.model)
-        if isinstance(self.model_router, ModelRouter):
-            if self.model_router.default is not None:
-                resources.append(self.model_router.default)
-            resources.extend(self.model_router.routes.values())
-        seen: set[int] = set()
-        error = None
-        for resource in resources:
-            if isinstance(resource, type) or id(resource) in seen:
-                continue
-            seen.add(id(resource))
-            close = getattr(resource, "aclose", None) or getattr(resource, "close", None)
-            if close is None:
-                continue
-            try:
-                result = close()
-                if hasattr(result, "__await__"):
-                    await result
-            except Exception as exc:
-                if error is None:
-                    error = exc
-        if error is not None:
-            raise error
+        scope = _ResourceScope(self._borrowed_resources)
+        await scope.aclose(*resources)
 
     async def __aenter__(self) -> AgentRuntime:
         if self._closed:
@@ -412,6 +400,7 @@ class AgentRuntime:
             engine=self.engine,
             components=self.components,
             plugins=self.plugins,
+            borrowed_resources=self._borrowed_resources,
         )
 
     @classmethod
