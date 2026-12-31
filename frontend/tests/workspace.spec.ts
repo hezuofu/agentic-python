@@ -229,20 +229,26 @@ test('reloads a pending approval and keeps mobile controls within the viewport',
   await page.screenshot({ path: 'test-results/workspace-mobile.png', fullPage: true });
 });
 
-test('opens and cancels a paused background task', async ({ page }) => {
+test('omits background-run actions from chat', async ({ page }) => {
   await page.goto('/');
   await unlock(page);
 
-  await page.getByLabel('消息', { exact: true }).fill('review this');
-  await page.getByRole('button', { name: '后台运行' }).click();
-  await expect(page.getByRole('heading', { name: '工具审批' })).toBeVisible();
-  await page.getByRole('button', { name: '停止', exact: true }).click();
-  await expect(page).toHaveURL(/#\/tasks$/);
-  await page.getByRole('button', { name: '未完成', exact: true }).click();
-  await expect(page.locator('.task-card[data-status="cancelled"]')).toContainText('已取消');
-  await expect(page.getByRole('heading', { name: '工具审批' })).toHaveCount(0);
-  await page.getByRole('link', { name: 'Agentic 首页' }).click();
-  await expect(page.getByRole('heading', { name: 'review this', exact: true })).toBeVisible();
+  const conversation = page.getByRole('region', { name: '对话', exact: true });
+  const backgroundButton = conversation.getByRole('button', { name: /后台任务|后台运行/ });
+  const message = conversation.getByLabel('消息', { exact: true });
+  const send = conversation.getByRole('button', { name: '发送', exact: true });
+  const plan = conversation.getByRole('button', { name: '规划', exact: true });
+
+  await expect(backgroundButton).toHaveCount(0);
+  await message.fill('Foreground chat only');
+  await expect(plan).toBeEnabled();
+  await send.click();
+  const reply = conversation.getByText('echo: Foreground chat only', { exact: true });
+  await expect(reply).toBeVisible();
+  await message.fill('Follow-up message');
+  await expect(send).toBeEnabled();
+  await expect(plan).toBeEnabled();
+  await expect(backgroundButton).toHaveCount(0);
 });
 
 test('starts a chat from the first message and retains it in history', async ({ page }) => {

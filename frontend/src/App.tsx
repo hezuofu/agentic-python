@@ -109,7 +109,7 @@ export function App() {
   const dialog = useRef<HTMLDialogElement>(null);
   const autoConnect = useRef(false);
   const baseRoute = useRef<Route>('sessions');
-  const pending = useRef<{ text: string; mode: 'execute' | 'plan_only' | 'background' }>(undefined);
+  const pending = useRef<{ text: string; mode: 'execute' | 'plan_only' }>(undefined);
   const awaiting = state.tasks.filter(({ status }) => status === 'paused').length;
   const showDetails = detailsOpen && state.ready && route === 'sessions';
   const { defaultModel, approvalMode, workdir } = prefs.settings;
@@ -479,7 +479,7 @@ export function App() {
     titleMenuOpen,
   ]);
 
-  const send = async (text: string, mode: 'execute' | 'plan_only' | 'background') => {
+  const send = async (text: string, mode: 'execute' | 'plan_only') => {
     if (!store.snapshot().ready) {
       pending.current = { text, mode };
       setAuthOpen(true);
@@ -487,10 +487,7 @@ export function App() {
     }
     return store.action(async () => {
       await store.sendMessage(text, mode);
-      if (mode === 'background' && store.snapshot().task) {
-        setRoute('tasks');
-        location.hash = '/tasks';
-      } else if (store.snapshot().history) {
+      if (store.snapshot().history) {
         showChat();
       }
     });

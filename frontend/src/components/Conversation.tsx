@@ -5,7 +5,6 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Clock,
   ClipboardList,
   Copy,
   Download,
@@ -52,7 +51,7 @@ import { display, type TraceStep, type WorkspaceStore } from '../workspaceStore'
 import { TranscriptFind } from './FindBar';
 
 type State = ReturnType<WorkspaceStore['snapshot']>;
-type Mode = 'execute' | 'plan_only' | 'background';
+type Mode = 'execute' | 'plan_only';
 
 export function statusText(status: string, language: 'zh' | 'en' = 'zh') {
   const zh: Record<string, string> = {
@@ -635,7 +634,7 @@ function Composer({
       return;
     }
     const choice = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
-    const mode = choice === 'plan_only' || choice === 'background' ? choice : 'execute';
+    const mode = choice === 'plan_only' ? choice : 'execute';
     setFileNote('');
     setMenu(null);
     void onSend(message, mode).then((sent) => {
@@ -1033,15 +1032,6 @@ function Composer({
             disabled={blocked || !text.trim()}
           >
             <ClipboardList /> 规划
-          </button>
-          <button
-            type="submit"
-            value="background"
-            className="chip-btn"
-            aria-label="后台运行"
-            disabled={blocked || !text.trim()}
-          >
-            <Clock /> 后台运行
           </button>
         </div>
         <div className="composer-right">
@@ -1548,9 +1538,6 @@ export function Conversation({
             </button>
             {state.ready && (
               <>
-                <button type="button" className="chip" onClick={() => (location.hash = '/tasks')}>
-                  <Clock /> 后台任务
-                </button>
                 <button type="button" className="chip" onClick={() => (location.hash = '/agents')}>
                   <Bot /> 多智能体协作
                 </button>

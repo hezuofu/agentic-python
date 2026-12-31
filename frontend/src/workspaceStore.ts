@@ -383,7 +383,7 @@ export class WorkspaceStore {
     }
   }
 
-  async sendMessage(text: string, mode: 'execute' | 'plan_only' | 'background') {
+  async sendMessage(text: string, mode: 'execute' | 'plan_only') {
     if (!this.state.history) {
       if (!this.state.projectId) await this.createProject('Personal');
       const title = Array.from(text.replace(/\s+/g, ' ')).slice(0, 64).join('');
@@ -396,8 +396,7 @@ export class WorkspaceStore {
       session_id: session.id,
       ...(this.state.model ? { model: this.state.model } : {}),
     };
-    if (mode === 'background') await this.submitTask({ ...request, mode: 'execute' });
-    else await this.execute({ ...request, mode });
+    await this.execute({ ...request, mode });
   }
 
   async renameSession(id: string, title: string) {
@@ -667,12 +666,6 @@ export class WorkspaceStore {
     } finally {
       if (this.orchAbort === controller) this.set({ orchestrationRunning: false });
     }
-  }
-
-  async submitTask(request: ChatRequest) {
-    const task = await this.api.submitTask(request);
-    await this.refreshTasks();
-    await this.openTask(task);
   }
 
   async openTask(task: Task) {

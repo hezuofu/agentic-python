@@ -3,7 +3,7 @@
 The React UI uses strict TypeScript and Vite. The app opens on the message
 composer. Its sidebar includes new chat, search, project switcher, chat history and the
 capability screens (tasks, artifacts, memory, skills, connectors, agents); a
-conversation column with plan and background composer modes, model selection
+conversation column with plan and execute composer modes, model selection
 (`GET /v1/models` and the `model` chat field), per-call or automatic approval
 mode, a working-directory hint, text attachments, browser voice input, live
 tool trace, approval cards and steering; and a collapsible run-details panel
