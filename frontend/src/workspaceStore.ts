@@ -111,14 +111,26 @@ export class WorkspaceStore {
   private listeners = new Set<() => void>();
   private api!: WorkspaceApi;
   private poll?: AbortController;
+  private taskViewLifetime?: AbortSignal;
   private timer?: number;
   private taskRefresh = 0;
   private stopSync?: () => void;
+  // Streaming deltas arrive far faster than the display refreshes. Buffer them
+  // and publish at most once per animation frame so the thread stays smooth.
+  private pendingRun: Partial<Run> | null = null;
+  private runFrame = 0;
 
   snapshot = () => this.state;
 
   get client(): WorkspaceApi {
     return this.api;
+  }
+
+  createTaskView() {
+    const view = new WorkspaceStore();
+    view.api = this.api;
+    view.set({ ready: true });
+    return view;
   }
 
   composerDraft(key: string) {
@@ -146,12 +158,61 @@ export class WorkspaceStore {
   };
 
   private set(change: Partial<State>) {
+    // Any wholesale run replacement supersedes buffered stream deltas.
+    if (this.pendingRun && 'run' in change) this.dropPendingRun();
+    let changed = false;
+    for (const key of Object.keys(change) as (keyof State)[]) {
+      if (!Object.is(this.state[key], change[key])) {
+        changed = true;
+        break;
+      }
+    }
+    // Repeated writes with identical values (polling, focus refreshes) should
+    // not wake every subscriber.
+    if (!changed) return;
     this.state = { ...this.state, ...change };
     this.listeners.forEach((listener) => listener());
   }
 
+  private dropPendingRun() {
+    this.pendingRun = null;
+    if (this.runFrame) {
+      cancelAnimationFrame(this.runFrame);
+      this.runFrame = 0;
+    }
+  }
+
+  private flushRun() {
+    if (this.runFrame) {
+      cancelAnimationFrame(this.runFrame);
+      this.runFrame = 0;
+    }
+    const change = this.pendingRun;
+    this.pendingRun = null;
+    if (change && this.state.run) this.set({ run: { ...this.state.run, ...change } });
+  }
+
+  private queueRun(change: Partial<Run>) {
+    if (!this.state.run) return;
+    this.pendingRun = { ...(this.pendingRun ?? {}), ...change };
+    if (this.runFrame) return;
+    this.runFrame = requestAnimationFrame(() => {
+      this.runFrame = 0;
+      this.flushRun();
+    });
+  }
+
   private changeRun(change: Partial<Run>) {
-    if (this.state.run) this.set({ run: { ...this.state.run, ...change } });
+    if (!this.state.run) return;
+    const pending = this.pendingRun;
+    this.dropPendingRun();
+    const base = pending ? { ...this.state.run, ...pending } : this.state.run;
+    this.set({ run: { ...base, ...change } });
+  }
+
+  private currentRun(): Run | undefined {
+    if (!this.state.run) return undefined;
+    return this.pendingRun ? { ...this.state.run, ...this.pendingRun } : this.state.run;
   }
 
   async action(work: () => Promise<void>, exclusive = true) {
@@ -513,15 +574,22 @@ export class WorkspaceStore {
   async refreshTasks() {
     const request = ++this.taskRefresh;
     const tasks = await this.api.tasks();
-    if (this.taskRefresh === request) this.set({ tasks });
+    if (this.taskRefresh !== request) return;
+    const previous = this.state.tasks;
+    const unchanged =
+      tasks.length === previous.length &&
+      tasks.every((task, index) => JSON.stringify(task) === JSON.stringify(previous[index]));
+    if (!unchanged) this.set({ tasks });
   }
 
   async loadMemories() {
     this.set({ memories: await this.api.memories(), memorySearch: [] });
   }
 
-  async searchMemory(query: string) {
-    this.set({ memorySearch: await this.api.searchMemory(query) });
+  async searchMemory(query: string, signal: AbortSignal) {
+    const results = await this.api.searchMemory(query, signal);
+    signal.throwIfAborted();
+    this.set({ memorySearch: results });
   }
 
   clearMemorySearch() {
@@ -668,14 +736,13 @@ export class WorkspaceStore {
     }
   }
 
-  async openTask(task: Task) {
+  async openTaskById(runId: string, signal: AbortSignal) {
+    this.taskViewLifetime = signal;
+    const task = await this.api.taskOnce(runId, signal);
+    signal.throwIfAborted();
     this.resetSelection();
     await this.updateTask(task);
-    this.watchTask(task);
-  }
-
-  async openTaskById(runId: string) {
-    await this.openTask(await this.api.taskOnce(runId));
+    if (!signal.aborted) this.watchTask(task);
   }
 
   private async updateTask(task: Task) {
@@ -700,27 +767,29 @@ export class WorkspaceStore {
   }
 
   private watchTask(task: Task) {
-    if (!active(task)) return;
+    const lifetime = this.taskViewLifetime;
+    if (!active(task) || lifetime?.aborted) return;
     this.poll?.abort();
     const controller = (this.poll = new AbortController());
+    const signal = lifetime ? AbortSignal.any([controller.signal, lifetime]) : controller.signal;
     const watch = async () => {
       let current = task;
-      while (active(current) && !controller.signal.aborted) {
-        const next = await this.api.task(current.run_id, current.revision, controller.signal);
-        if (controller.signal.aborted) return;
+      while (active(current) && !signal.aborted) {
+        const next = await this.api.task(current.run_id, current.revision, signal);
+        if (signal.aborted) return;
         if (next.revision !== current.revision) await this.updateTask(next);
         current = next;
       }
-      if (!controller.signal.aborted) await this.refreshTasks();
+      if (!signal.aborted) await this.refreshTasks();
     };
     void watch().catch((error: unknown) => {
-      if (!controller.signal.aborted)
+      if (!signal.aborted)
         this.set({ notice: error instanceof Error ? error.message : '任务更新失败' });
     });
   }
 
   private async loadApproval(id: string) {
-    const approval = await this.api.approval(id);
+    const approval = await this.api.approval(id, this.taskViewLifetime);
     if (this.state.run?.id !== id) return;
     this.changeRun({ approval, status: 'Awaiting tool approval' });
     return approval;
@@ -813,8 +882,9 @@ export class WorkspaceStore {
           record(data.run_id);
           this.changeRun({ status: 'Running', controllable: true });
         } else if (name === 'delta') {
-          this.changeRun({
-            transcript: (turn === data.turn ? (this.state.run?.transcript ?? '') : '') + data.text,
+          const base = this.currentRun();
+          this.queueRun({
+            transcript: (turn === data.turn ? (base?.transcript ?? '') : '') + data.text,
           });
           turn = data.turn;
         } else if (name === 'tool_called') {

@@ -869,7 +869,7 @@ export function KnowledgePage({
                     {docs.map((doc) => {
                       const Icon = docIcon(doc);
                       return (
-                        <li key={doc.id}>
+                        <li key={doc.id} className="knowledge-row-item">
                           <button
                             type="button"
                             className={`knowledge-row${selectedId === doc.id ? ' is-active' : ''}`}
@@ -890,7 +890,15 @@ export function KnowledgePage({
                                 {formatTime(doc.updated_at)}
                               </small>
                             </span>
-                            {doc.favorite && <Star aria-hidden="true" className="knowledge-star" />}
+                          </button>
+                          <button
+                            type="button"
+                            className={`icon-btn ghost knowledge-fav${doc.favorite ? ' is-active' : ''}`}
+                            aria-label={doc.favorite ? `取消收藏 ${doc.name}` : `收藏 ${doc.name}`}
+                            title={doc.favorite ? '取消收藏' : '收藏'}
+                            onClick={() => void toggleFavorite(doc, !doc.favorite)}
+                          >
+                            <Star aria-hidden="true" />
                           </button>
                         </li>
                       );
@@ -917,7 +925,7 @@ export function KnowledgePage({
                 {docs.map((doc) => {
                   const Icon = docIcon(doc);
                   return (
-                    <li key={doc.id}>
+                    <li key={doc.id} className="knowledge-row-item">
                       <button
                         type="button"
                         className={`knowledge-row${selectedId === doc.id ? ' is-active' : ''}`}
@@ -934,7 +942,15 @@ export function KnowledgePage({
                             {formatTime(recentTab === 'favorites' ? doc.updated_at : doc.opened_at)}
                           </small>
                         </span>
-                        {doc.favorite && <Star aria-hidden="true" className="knowledge-star" />}
+                      </button>
+                      <button
+                        type="button"
+                        className={`icon-btn ghost knowledge-fav${doc.favorite ? ' is-active' : ''}`}
+                        aria-label={doc.favorite ? `取消收藏 ${doc.name}` : `收藏 ${doc.name}`}
+                        title={doc.favorite ? '取消收藏' : '收藏'}
+                        onClick={() => void toggleFavorite(doc, !doc.favorite)}
+                      >
+                        <Star aria-hidden="true" />
                       </button>
                     </li>
                   );

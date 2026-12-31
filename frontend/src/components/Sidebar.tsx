@@ -19,13 +19,17 @@ import {
   Trash2,
   type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Session } from '../contracts';
 import type { Route } from '../routes';
 import type { WorkspaceStore } from '../workspaceStore';
 import { SessionSearch } from './SessionSearch';
 
 type State = ReturnType<WorkspaceStore['snapshot']>;
+type SidebarState = Pick<
+  State,
+  'busy' | 'history' | 'projectId' | 'projects' | 'sessions' | 'tasks'
+>;
 type GroupMode = 'project' | 'time';
 
 const collapsedGroupsKey = 'agentic.sidebar.groups';
@@ -85,7 +89,7 @@ export const navigation: NavItem[] = [
 
 const extensionRoutes: readonly Route[] = ['skills', 'connectors', 'plugins'];
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   state,
   store,
   route,
@@ -101,7 +105,7 @@ export function Sidebar({
   onConfirm,
   onConnect,
 }: {
-  state: State;
+  state: SidebarState;
   store: WorkspaceStore;
   route: Route;
   onSelectSession: () => void;
@@ -684,4 +688,4 @@ export function Sidebar({
       </div>
     </aside>
   );
-}
+});

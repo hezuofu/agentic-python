@@ -288,7 +288,7 @@ export function SettingsPage({
 
       {section === 'models' && (
         <>
-          <ModelsManager store={store} embedded onNotify={onNotify} onConfirm={onConfirm} />
+          <ModelsManager store={store} onNotify={onNotify} onConfirm={onConfirm} />
           <div className="settings-body">
             <SectionHeading title="对话默认偏好" description="新对话优先使用的模型名称" />
             <div className="list-group">

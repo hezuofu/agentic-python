@@ -13,10 +13,11 @@ import {
   Info,
   LoaderCircle,
   Plus,
+  RefreshCw,
   TerminalSquare,
   X,
 } from 'lucide-react';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, memo, useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { Artifact, Result } from '../contracts';
 import type { DiffRow } from '../sessiondiff';
@@ -628,15 +629,7 @@ function VersionsPanel({ state, store }: { state: State; store: WorkspaceStore }
   );
 }
 
-export function Inspector({
-  state,
-  store,
-  artifactPage = false,
-  onClose,
-  focusArtifact,
-  onNotice,
-  onUseAttachment,
-}: {
+type InspectorProps = {
   state: State;
   store: WorkspaceStore;
   artifactPage?: boolean;
@@ -644,7 +637,50 @@ export function Inspector({
   focusArtifact?: { id: string; seq: number };
   onNotice?: (text: string) => void;
   onUseAttachment?: (file: PendingAttachment) => void;
-}) {
+};
+
+/**
+ * The inspector never reads the streaming transcript, so stream frames that
+ * only append text must not re-render (or re-diff) the whole side panel.
+ */
+function inspectorPropsEqual(previous: InspectorProps, next: InspectorProps): boolean {
+  if (
+    previous.artifactPage !== next.artifactPage ||
+    previous.focusArtifact !== next.focusArtifact ||
+    previous.onClose !== next.onClose ||
+    previous.onNotice !== next.onNotice ||
+    previous.onUseAttachment !== next.onUseAttachment ||
+    previous.store !== next.store
+  ) {
+    return false;
+  }
+  const a = previous.state;
+  const b = next.state;
+  return (
+    a.artifacts === b.artifacts &&
+    a.busy === b.busy &&
+    a.history === b.history &&
+    a.projects === b.projects &&
+    a.steps === b.steps &&
+    a.task === b.task &&
+    a.version === b.version &&
+    a.versions === b.versions &&
+    a.run?.id === b.run?.id &&
+    a.run?.status === b.run?.status &&
+    a.run?.trace === b.run?.trace &&
+    a.run?.result === b.run?.result
+  );
+}
+
+function InspectorPanel({
+  state,
+  store,
+  artifactPage = false,
+  onClose,
+  focusArtifact,
+  onNotice,
+  onUseAttachment,
+}: InspectorProps) {
   const [artifactId, selectArtifact] = useState<string>();
   const [filesSeed, setFilesSeed] = useState<{ path: string; seq: number }>();
   const [tabs, setTabs] = useState<ResultTab[]>(readTabs);
@@ -773,6 +809,7 @@ export function Inspector({
                   : '新标签页';
 
   if (artifactPage) {
+    const hasArtifacts = state.artifacts.length > 0;
     return (
       <main className="page artifacts-page">
         <header className="page-head">
@@ -784,36 +821,66 @@ export function Inspector({
                 : '选择一个对话查看产物'}
             </p>
           </div>
+          {state.version !== undefined && (
+            <button
+              type="button"
+              className="icon-btn"
+              title="刷新产物"
+              aria-label="刷新产物"
+              onClick={() => {
+                const version = state.version;
+                if (version !== undefined) {
+                  void store.action(() => store.inspectVersion(version, false, true), false);
+                }
+              }}
+            >
+              <RefreshCw />
+            </button>
+          )}
         </header>
-        <div className="artifacts-layout">
-          <section className="panel artifact-index">
-            <h2>文件</h2>
-            <ArtifactList state={state} activeId={artifact?.id} onSelect={selectArtifact} />
-          </section>
-          <section className="panel artifact-view" aria-label="产物预览">
-            {artifact ? (
-              <>
-                <header className="artifact-view-head">
-                  <h2>{artifact.name}</h2>
-                  <span className="muted small">
-                    {artifact.media_type} · {formatSize(artifact.size)}
-                  </span>
-                </header>
-                <ArtifactPreview
-                  key={artifact.id}
-                  artifact={artifact}
-                  store={store}
-                  onNotice={onNotice}
-                />
-              </>
-            ) : (
-              <div className="empty-state">
-                <Inbox />
-                <p>运行产出会显示在这里</p>
-              </div>
-            )}
-          </section>
-        </div>
+        {!hasArtifacts ? (
+          <div className="empty-state artifacts-empty">
+            <Inbox aria-hidden="true" />
+            <h3>{state.history ? '这次对话还没有生成文件' : '还没有可预览的内容'}</h3>
+            <p>
+              在对话中让 Agent
+              写文件、生成页面或表格，运行产出会在这里汇总预览，也可以一键存入知识库。
+            </p>
+            <a className="primary" href="#/sessions">
+              去对话生成产物
+            </a>
+          </div>
+        ) : (
+          <div className="artifacts-layout">
+            <section className="panel artifact-index">
+              <h2>文件</h2>
+              <ArtifactList state={state} activeId={artifact?.id} onSelect={selectArtifact} />
+            </section>
+            <section className="panel artifact-view" aria-label="产物预览">
+              {artifact ? (
+                <>
+                  <header className="artifact-view-head">
+                    <h2>{artifact.name}</h2>
+                    <span className="muted small">
+                      {artifact.media_type} · {formatSize(artifact.size)}
+                    </span>
+                  </header>
+                  <ArtifactPreview
+                    key={artifact.id}
+                    artifact={artifact}
+                    store={store}
+                    onNotice={onNotice}
+                  />
+                </>
+              ) : (
+                <div className="empty-state">
+                  <Inbox />
+                  <p>运行产出会显示在这里</p>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
       </main>
     );
   }
@@ -1051,3 +1118,5 @@ export function Inspector({
     </aside>
   );
 }
+
+export const Inspector = memo(InspectorPanel, inspectorPropsEqual);

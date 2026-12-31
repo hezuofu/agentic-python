@@ -138,8 +138,8 @@ export class WorkspaceApi {
     return (await this.request(path, options)).json();
   }
 
-  private post<T>(path: string, body: unknown) {
-    return this.json<T>(path, { method: 'POST', body: JSON.stringify(body) });
+  private post<T>(path: string, body: unknown, signal?: AbortSignal) {
+    return this.json<T>(path, { method: 'POST', body: JSON.stringify(body), signal });
   }
 
   projects() {
@@ -211,8 +211,8 @@ export class WorkspaceApi {
   task(id: string, revision: number, signal: AbortSignal) {
     return this.json<Task>(`/tasks/${id}?after=${revision}`, { signal });
   }
-  taskOnce(id: string) {
-    return this.json<Task>(`/tasks/${id}`);
+  taskOnce(id: string, signal?: AbortSignal) {
+    return this.json<Task>(`/tasks/${id}`, { signal });
   }
   submitTask(body: ChatRequest) {
     return this.post<Task>('/tasks', body);
@@ -229,8 +229,8 @@ export class WorkspaceApi {
   stop(id: string) {
     return this.request(`/runs/${id}/stop`, { method: 'POST' });
   }
-  approval(id: string) {
-    return this.json<Approval>(`/runs/${id}/approval`);
+  approval(id: string, signal?: AbortSignal) {
+    return this.json<Approval>(`/runs/${id}/approval`, { signal });
   }
   artifacts(id: string) {
     return this.json<Artifact[]>(`/runs/${id}/artifacts`);
@@ -381,8 +381,8 @@ export class WorkspaceApi {
   addMemory(key: string, value: Json, metadata: Record<string, Json> = {}) {
     return this.post('/memory', { key, value, metadata });
   }
-  searchMemory(query: string) {
-    return this.post<Memory[]>('/memory/search', { key: 'query', value: query });
+  searchMemory(query: string, signal: AbortSignal) {
+    return this.post<Memory[]>('/memory/search', { key: 'query', value: query }, signal);
   }
   deleteMemory(key: string) {
     return this.request(`/memory/${encodeURIComponent(key)}`, { method: 'DELETE' });

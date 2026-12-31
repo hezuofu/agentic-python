@@ -4,7 +4,7 @@ import type { ModelDetail, ModelPayload, ModelProvider } from '../../api';
 import type { Json } from '../../contracts';
 import type { WorkspaceStore } from '../../workspaceStore';
 import { display } from '../../workspaceStore';
-import { EmptyState, SectionHeading } from '../Overlay';
+import { EmptyState } from '../Overlay';
 
 const providerParams: Record<ModelProvider, string[]> = {
   chat_completions: [
@@ -75,12 +75,10 @@ const emptyDraft: Draft = {
 
 export function ModelsManager({
   store,
-  embedded = false,
   onNotify,
   onConfirm,
 }: {
   store: WorkspaceStore;
-  embedded?: boolean;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'warn' | 'error') => void;
   onConfirm?: (request: {
     title: string;
@@ -228,38 +226,14 @@ export function ModelsManager({
 
   const body = (
     <>
-      {!embedded && (
-        <SectionHeading
-          title="模型管理"
-          description="配置服务端模型端点、API Key 与推理参数，保存在服务端模型表"
-          actions={
-            <>
-              <button
-                type="button"
-                className="icon-btn"
-                title="刷新"
-                aria-label="刷新"
-                onClick={() => void refresh()}
-              >
-                <RefreshCw />
-              </button>
-              <button type="button" className="primary" onClick={startCreate}>
-                <Plus /> 新增模型
-              </button>
-            </>
-          }
-        />
-      )}
-      {embedded && (
-        <div className="toolbar">
-          <button type="button" className="primary" onClick={startCreate}>
-            <Plus /> 新增模型
-          </button>
-          <button type="button" className="btn-quiet" onClick={() => void refresh()}>
-            <RefreshCw /> 刷新
-          </button>
-        </div>
-      )}
+      <div className="toolbar">
+        <button type="button" className="primary" onClick={startCreate}>
+          <Plus /> 新增模型
+        </button>
+        <button type="button" className="btn-quiet" onClick={() => void refresh()}>
+          <RefreshCw /> 刷新
+        </button>
+      </div>
       {error && (
         <p className="app-notice" role="alert">
           {error}
@@ -379,16 +353,21 @@ export function ModelsManager({
       ) : (
         <ul className="card-grid cap-list">
           {models.map((model) => (
-            <li key={model.id} className="item-card">
+            <li
+              key={model.id}
+              className="item-card model-card"
+              data-enabled={model.enabled ? 'true' : 'false'}
+              data-default={model.is_default ? 'true' : 'false'}
+            >
               <div className="item-head">
                 <span className="item-icon">
                   <Cpu />
                 </span>
                 <strong className="mono">{model.name}</strong>
                 <span className="tag">{providerLabels[providerOf(model)]}</span>
-                {model.is_default && <span className="tag">默认</span>}
-                {!model.enabled && <span className="tag">已停用</span>}
-                {!model.has_key && <span className="tag">缺少密钥</span>}
+                {model.is_default && <span className="tag tag-accent">默认</span>}
+                {!model.enabled && <span className="tag tag-warn">已停用</span>}
+                {!model.has_key && <span className="tag tag-danger">缺少密钥</span>}
               </div>
               {model.model && model.model !== model.name && (
                 <small className="muted small mono">{model.model}</small>
@@ -442,27 +421,5 @@ export function ModelsManager({
     </>
   );
 
-  return embedded ? (
-    <div className="settings-body">{body}</div>
-  ) : (
-    <main className="page">{body}</main>
-  );
-}
-
-export function ModelsPage({
-  store,
-  onNotify,
-  onConfirm,
-}: {
-  store: WorkspaceStore;
-  onNotify?: (message: string, tone?: 'info' | 'success' | 'warn' | 'error') => void;
-  onConfirm?: (request: {
-    title: string;
-    description?: string;
-    confirmLabel?: string;
-    destructive?: boolean;
-    onConfirm: () => void | Promise<void>;
-  }) => void;
-}) {
-  return <ModelsManager store={store} onNotify={onNotify} onConfirm={onConfirm} />;
+  return <div className="settings-body">{body}</div>;
 }

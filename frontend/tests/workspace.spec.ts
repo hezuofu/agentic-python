@@ -229,7 +229,7 @@ test('reloads a pending approval and keeps mobile controls within the viewport',
   await page.screenshot({ path: 'test-results/workspace-mobile.png', fullPage: true });
 });
 
-test('omits background-run actions from chat', async ({ page }) => {
+test('has no background-run entry or standalone tasks page', async ({ page }) => {
   await page.goto('/');
   await unlock(page);
 
@@ -249,6 +249,10 @@ test('omits background-run actions from chat', async ({ page }) => {
   await expect(send).toBeEnabled();
   await expect(plan).toBeEnabled();
   await expect(backgroundButton).toHaveCount(0);
+
+  await page.goto('/#/tasks');
+  await expect(reply).toBeVisible();
+  await expect(page.getByRole('heading', { name: '后台任务' })).toHaveCount(0);
 });
 
 test('starts a chat from the first message and retains it in history', async ({ page }) => {
@@ -264,13 +268,15 @@ test('starts a chat from the first message and retains it in history', async ({ 
   ).toBeVisible();
   await page.getByRole('button', { name: '新对话', exact: true }).click();
   await expect(page.getByRole('heading', { name: '今天，想聊点什么？' })).toBeVisible();
-  await expect(page.getByRole('complementary', { name: '运行详情' })).toBeVisible();
+  // The run-details panel is contextual: an empty home stays uncluttered.
+  await expect(page.getByRole('complementary', { name: '运行详情' })).toHaveCount(0);
   await page.getByRole('button', { name: 'First chat from home', exact: true }).click();
   await expect(
     page
       .getByRole('region', { name: '对话' })
       .getByText('echo: First chat from home', { exact: true }),
   ).toBeVisible();
+  await expect(page.getByRole('complementary', { name: '运行详情' })).toBeVisible();
 });
 
 test('composer chooses model, permission, workdir, attachment and exposes voice input', async ({

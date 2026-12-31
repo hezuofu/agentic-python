@@ -67,7 +67,11 @@ function reveal(container: HTMLElement | null, range: Range) {
   const rect = range.getBoundingClientRect();
   if (!rect.height && !rect.width) return;
   const target = rect.top - box.top - box.height / 2 + rect.height / 2;
-  container.scrollBy({ top: target, behavior: 'smooth' });
+  const motion = document.documentElement.dataset.motion;
+  const reduced =
+    motion === 'on' ||
+    (motion !== 'off' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  container.scrollBy({ top: target, behavior: reduced ? 'auto' : 'smooth' });
 }
 
 export function TranscriptFind({

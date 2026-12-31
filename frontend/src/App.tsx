@@ -11,34 +11,57 @@ import {
   Plus,
 } from 'lucide-react';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { localSessionToken } from './api';
-import { AgentsPage, MemoryPage } from './components/Capabilities';
-import { CommandPalette } from './components/CommandPalette';
 import { ConfirmDialog, type ConfirmRequest } from './components/ConfirmDialog';
 import { Conversation } from './components/Conversation';
-import { ExtensionsPage } from './components/Extensions';
 import { Inspector } from './components/Inspector';
 import { Sidebar } from './components/Sidebar';
-import { ShortcutsSheet } from './components/ShortcutsSheet';
 import { StatusBar } from './components/StatusBar';
-import { TaskPage } from './components/TaskPage';
 import { Toasts, type ToastItem } from './components/Toast';
-import { KnowledgePage } from './components/pages/KnowledgePage';
-import { ModelsPage } from './components/pages/ModelsPage';
-import { SchedulePage } from './components/pages/SchedulePage';
-import { SettingsPage } from './components/pages/SettingsPage';
 import type { Json } from './contracts';
 import { applyTheme, makeId, usePreferences } from './preferences';
 import { currentRoute, isOverlayRoute, pageTitles, type Route } from './routes';
 import { downloadText, safeFilename, sessionJson, sessionMarkdown } from './transcript';
 import { WorkspaceStore, type PendingAttachment } from './workspaceStore';
+
+// Secondary screens are split into their own chunks so the first paint only
+// ships the chat shell.
+const AgentsPage = lazy(() =>
+  import('./components/Capabilities').then((module) => ({ default: module.AgentsPage })),
+);
+const MemoryPage = lazy(() =>
+  import('./components/Capabilities').then((module) => ({ default: module.MemoryPage })),
+);
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((module) => ({ default: module.CommandPalette })),
+);
+const ExtensionsPage = lazy(() =>
+  import('./components/Extensions').then((module) => ({ default: module.ExtensionsPage })),
+);
+const ShortcutsSheet = lazy(() =>
+  import('./components/ShortcutsSheet').then((module) => ({ default: module.ShortcutsSheet })),
+);
+const KnowledgePage = lazy(() =>
+  import('./components/pages/KnowledgePage').then((module) => ({
+    default: module.KnowledgePage,
+  })),
+);
+const SchedulePage = lazy(() =>
+  import('./components/pages/SchedulePage').then((module) => ({ default: module.SchedulePage })),
+);
+const SettingsPage = lazy(() =>
+  import('./components/pages/SettingsPage').then((module) => ({ default: module.SettingsPage })),
+);
 
 function categoryPayloads(
   prefs: ReturnType<typeof usePreferences>[0],
@@ -110,8 +133,8 @@ export function App() {
   const autoConnect = useRef(false);
   const baseRoute = useRef<Route>('sessions');
   const pending = useRef<{ text: string; mode: 'execute' | 'plan_only' }>(undefined);
-  const awaiting = state.tasks.filter(({ status }) => status === 'paused').length;
-  const showDetails = detailsOpen && state.ready && route === 'sessions';
+  const emptyHome = !state.history && !state.run && !state.draft && !state.task;
+  const showDetails = detailsOpen && state.ready && route === 'sessions' && !emptyHome;
   const { defaultModel, approvalMode, workdir } = prefs.settings;
   const profileModel = prefs.profiles.find((profile) => profile.isDefault)?.model;
 
@@ -143,7 +166,8 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.glass = prefs.settings.glass;
     document.documentElement.dataset.windowLayout = prefs.settings.windowLayout;
-  }, [prefs.settings.glass, prefs.settings.windowLayout]);
+    document.documentElement.dataset.motion = prefs.settings.reducedMotion;
+  }, [prefs.settings.glass, prefs.settings.windowLayout, prefs.settings.reducedMotion]);
 
   useEffect(() => {
     store.configureChatDefaults({ models: [defaultModel, profileModel], approvalMode, workdir });
@@ -293,17 +317,6 @@ export function App() {
       notify(`已把「${file.name}」加入输入框`, 'success');
     },
     [addKnowledgeFile, notify],
-  );
-
-  const openScheduledRun = useCallback(
-    (runId: string) => {
-      void store
-        .action(() => store.openTaskById(runId))
-        .then((opened) => {
-          if (opened) navigate('tasks');
-        });
-    },
-    [store, navigate],
   );
 
   const closeOverlay = useCallback(() => {
@@ -479,19 +492,59 @@ export function App() {
     titleMenuOpen,
   ]);
 
-  const send = async (text: string, mode: 'execute' | 'plan_only') => {
-    if (!store.snapshot().ready) {
-      pending.current = { text, mode };
-      setAuthOpen(true);
-      return false;
-    }
-    return store.action(async () => {
-      await store.sendMessage(text, mode);
-      if (store.snapshot().history) {
-        showChat();
+  const send = useCallback(
+    async (text: string, mode: 'execute' | 'plan_only') => {
+      if (!store.snapshot().ready) {
+        pending.current = { text, mode };
+        setAuthOpen(true);
+        return false;
       }
-    });
-  };
+      return store.action(async () => {
+        await store.sendMessage(text, mode);
+        if (store.snapshot().history) showChat();
+      });
+    },
+    [store, showChat],
+  );
+
+  const openArtifact = useCallback((id: string) => {
+    setDetailsOpen(true);
+    setFocusArtifact({ id, seq: Date.now() });
+  }, []);
+
+  const closeInspector = useCallback(() => {
+    setDetailsOpen(false);
+    window.requestAnimationFrame(() => detailsButton.current?.focus());
+  }, []);
+
+  const toggleSidebar = useCallback(() => {
+    if (narrow) setSidebarOpen((open) => !open);
+    else setDesktopCollapsed((value) => !value);
+  }, [narrow]);
+
+  const closeDrawer = useCallback(() => setSidebarOpen(false), []);
+  const openConnect = useCallback(() => setAuthOpen(true), []);
+  const openCommand = useCallback(() => setCommandOpen(true), []);
+  const toggleHud = useCallback(
+    () => updatePrefs((current) => ({ ...current, hud: !current.hud })),
+    [updatePrefs],
+  );
+  const sidebarSearch = useCallback((keyword: string, message?: number) => {
+    setFindSeed({ text: keyword, seq: Date.now(), message });
+    setFindOpen(true);
+  }, []);
+
+  const sidebarState = useMemo(
+    () => ({
+      busy: state.busy,
+      history: state.history,
+      projectId: state.projectId,
+      projects: state.projects,
+      sessions: state.sessions,
+      tasks: state.tasks,
+    }),
+    [state.busy, state.history, state.projectId, state.projects, state.sessions, state.tasks],
+  );
 
   const overlayProps = {
     prefs,
@@ -514,33 +567,27 @@ export function App() {
   return (
     <div className="shell" data-sidebar={drawerOpen ? 'open' : collapsed ? 'rail' : 'wide'}>
       <Sidebar
-        state={state}
+        state={sidebarState}
         store={store}
         route={route}
         collapsed={collapsed}
         connected={state.ready}
-        onToggle={() => {
-          if (narrow) setSidebarOpen(!sidebarOpen);
-          else setDesktopCollapsed(!desktopCollapsed);
-        }}
-        onNavigate={() => setSidebarOpen(false)}
+        onToggle={toggleSidebar}
+        onNavigate={closeDrawer}
         onNewChat={newChat}
         onSelectSession={showChat}
-        onSearchOpen={(keyword, message) => {
-          setFindSeed({ text: keyword, seq: Date.now(), message });
-          setFindOpen(true);
-        }}
+        onSearchOpen={sidebarSearch}
         pinned={prefs.pins}
         onTogglePin={togglePin}
         onConfirm={setConfirmRequest}
-        onConnect={() => setAuthOpen(true)}
+        onConnect={openConnect}
       />
       {drawerOpen && (
         <button
           type="button"
           className="side-backdrop"
           aria-label="关闭侧边栏"
-          onClick={() => setSidebarOpen(false)}
+          onClick={closeDrawer}
         />
       )}
 
@@ -679,7 +726,7 @@ export function App() {
             )}
           </div>
           <div className="topbar-actions">
-            {state.ready && route === 'sessions' && (
+            {state.ready && route === 'sessions' && !emptyHome && (
               <>
                 <button
                   ref={detailsButton}
@@ -705,11 +752,7 @@ export function App() {
                 <Lock />
               </button>
             ) : (
-              <button
-                type="button"
-                className="primary connect-button"
-                onClick={() => setAuthOpen(true)}
-              >
+              <button type="button" className="primary connect-button" onClick={openConnect}>
                 <Lock /> 连接
               </button>
             )}
@@ -727,89 +770,84 @@ export function App() {
           data-route={route}
           data-details={showDetails ? 'open' : 'closed'}
         >
-          {!state.ready ? (
-            <Conversation
-              state={state}
-              store={store}
-              onSend={send}
-              findOpen={findOpen}
-              onFindOpen={openFind}
-              onFindClose={closeFind}
-              findSeed={findSeed}
-            />
-          ) : route === 'sessions' ? (
-            <>
+          <Suspense
+            fallback={
+              <div className="page-loading" role="status">
+                加载中…
+              </div>
+            }
+          >
+            {!state.ready ? (
               <Conversation
-                key={`${chatKey}:${state.history?.id ?? 'new'}`}
                 state={state}
                 store={store}
                 onSend={send}
-                onOpenArtifact={(id) => {
-                  setDetailsOpen(true);
-                  setFocusArtifact({ id, seq: Date.now() });
-                }}
                 findOpen={findOpen}
                 onFindOpen={openFind}
                 onFindClose={closeFind}
                 findSeed={findSeed}
               />
-              {showDetails && (
-                <Inspector
-                  key={state.history?.id}
+            ) : route === 'sessions' ? (
+              <>
+                <Conversation
+                  key={`${chatKey}:${state.history?.id ?? 'new'}`}
                   state={state}
                   store={store}
-                  focusArtifact={focusArtifact}
-                  onNotice={(text) => notify(text)}
-                  onUseAttachment={quoteFile}
-                  onClose={() => {
-                    setDetailsOpen(false);
-                    window.requestAnimationFrame(() => detailsButton.current?.focus());
-                  }}
+                  onSend={send}
+                  onOpenArtifact={openArtifact}
+                  findOpen={findOpen}
+                  onFindOpen={openFind}
+                  onFindClose={closeFind}
+                  findSeed={findSeed}
                 />
-              )}
-            </>
-          ) : route === 'schedules' ? (
-            <SchedulePage
-              store={store}
-              onNotify={notify}
-              onConfirm={setConfirmRequest}
-              onOpenRun={openScheduledRun}
-            />
-          ) : route === 'tasks' ? (
-            <TaskPage state={state} store={store} awaiting={awaiting} />
-          ) : route === 'knowledge' ? (
-            <KnowledgePage
-              store={store}
-              onNotify={notify}
-              onConfirm={setConfirmRequest}
-              onAddToChat={addKnowledgeFile}
-            />
-          ) : route === 'artifacts' ? (
-            <Inspector
-              state={state}
-              store={store}
-              artifactPage
-              onNotice={(text) => notify(text)}
-              onUseAttachment={quoteFile}
-            />
-          ) : route === 'memory' ? (
-            <MemoryPage state={state} store={store} />
-          ) : route === 'skills' || route === 'connectors' || route === 'plugins' ? (
-            <ExtensionsPage
-              route={route}
-              store={store}
-              onNotify={notify}
-              onConfirm={setConfirmRequest}
-            />
-          ) : route === 'models' ? (
-            <ModelsPage store={store} onNotify={notify} onConfirm={setConfirmRequest} />
-          ) : (
-            <AgentsPage state={state} store={store} />
-          )}
+                {showDetails && (
+                  <Inspector
+                    key={state.history?.id}
+                    state={state}
+                    store={store}
+                    focusArtifact={focusArtifact}
+                    onNotice={notify}
+                    onUseAttachment={quoteFile}
+                    onClose={closeInspector}
+                  />
+                )}
+              </>
+            ) : route === 'schedules' ? (
+              <SchedulePage store={store} onNotify={notify} onConfirm={setConfirmRequest} />
+            ) : route === 'knowledge' ? (
+              <KnowledgePage
+                store={store}
+                onNotify={notify}
+                onConfirm={setConfirmRequest}
+                onAddToChat={addKnowledgeFile}
+              />
+            ) : route === 'artifacts' ? (
+              <Inspector
+                state={state}
+                store={store}
+                artifactPage
+                onNotice={notify}
+                onUseAttachment={quoteFile}
+              />
+            ) : route === 'memory' ? (
+              <MemoryPage state={state} store={store} />
+            ) : route === 'skills' || route === 'connectors' || route === 'plugins' ? (
+              <ExtensionsPage
+                route={route}
+                store={store}
+                onNotify={notify}
+                onConfirm={setConfirmRequest}
+              />
+            ) : route === 'agents' ? (
+              <AgentsPage state={state} store={store} />
+            ) : null}
+          </Suspense>
         </div>
 
         {state.ready && isOverlayRoute(route) && (
-          <div className="overlay-layer">{renderOverlay()}</div>
+          <div className="overlay-layer">
+            <Suspense fallback={null}>{renderOverlay()}</Suspense>
+          </div>
         )}
 
         {prefs.hud && state.ready && (
@@ -825,30 +863,37 @@ export function App() {
           prefs={prefs}
           theme={prefs.theme}
           onToggleTheme={toggleTheme}
-          onOpenCommand={() => setCommandOpen(true)}
-          onNavigate={navigate}
-          onToggleHud={() => updatePrefs((current) => ({ ...current, hud: !current.hud }))}
+          onOpenCommand={openCommand}
+          onToggleHud={toggleHud}
         />
       </div>
 
-      <CommandPalette
-        open={commandOpen}
-        state={state}
-        theme={prefs.theme}
-        pinned={prefs.pins}
-        showDetails={showDetails}
-        onClose={() => setCommandOpen(false)}
-        onNewChat={newChat}
-        onNavigate={navigate}
-        onOpenSession={openSession}
-        onToggleTheme={toggleTheme}
-        onToggleDetails={() => setDetailsOpen((open) => !open)}
-        onExport={exportCurrent}
-        onFind={openFind}
-        onShortcuts={() => setShortcutsOpen(true)}
-      />
+      {commandOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open
+            state={state}
+            theme={prefs.theme}
+            pinned={prefs.pins}
+            showDetails={showDetails}
+            onClose={() => setCommandOpen(false)}
+            onNewChat={newChat}
+            onNavigate={navigate}
+            onOpenSession={openSession}
+            onToggleTheme={toggleTheme}
+            onToggleDetails={() => setDetailsOpen((open) => !open)}
+            onExport={exportCurrent}
+            onFind={openFind}
+            onShortcuts={() => setShortcutsOpen(true)}
+          />
+        </Suspense>
+      )}
 
-      <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <ShortcutsSheet open onClose={() => setShortcutsOpen(false)} />
+        </Suspense>
+      )}
 
       <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
       <Toasts

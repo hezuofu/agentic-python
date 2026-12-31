@@ -6,8 +6,16 @@ import {
   Play,
   RefreshCw,
   Trash2,
+  X,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+} from 'react';
 import { ApiError } from '../../api';
 import type {
   Schedule,
@@ -17,7 +25,9 @@ import type {
   ScheduleTrigger,
 } from '../../contracts';
 import type { WorkspaceStore } from '../../workspaceStore';
+import { Conversation } from '../Conversation';
 import type { ConfirmRequest } from '../ConfirmDialog';
+import { Inspector } from '../Inspector';
 import { EmptyState } from '../Overlay';
 
 type Notify = (message: string, tone?: 'info' | 'success' | 'warn' | 'error') => void;
@@ -53,7 +63,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   invalid_schedule: '触发规则不完整或无效',
   schedule_unavailable: '调度服务尚未就绪，请稍后重试',
   schedule_dispatch_failed: '任务提交失败，请稍后重试',
-  task_capacity: '后台任务并发已满，请稍后重试',
+  task_capacity: '任务并发已满，请稍后重试',
   model_unavailable: '所选模型不可用，请重新选择模型',
 };
 
@@ -66,6 +76,19 @@ function formatDateTime(iso: string | null | undefined): string {
   return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())} ${pad(
     value.getHours(),
   )}:${pad(value.getMinutes())}`;
+}
+
+function relativeUntil(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const time = new Date(iso).getTime();
+  if (Number.isNaN(time)) return '';
+  const diff = time - Date.now();
+  if (diff <= 0) return '即将运行';
+  const minutes = Math.round(diff / 60_000);
+  if (minutes < 60) return `${Math.max(1, minutes)} 分钟后`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} 小时后`;
+  return `${Math.round(hours / 24)} 天后`;
 }
 
 function formatTrigger(trigger: ScheduleTrigger): string {
@@ -179,16 +202,86 @@ function buildTrigger(form: FormState): ScheduleTrigger {
   return { kind: 'daily', time_of_day: form.timeOfDay };
 }
 
+function RunDetail({
+  runId,
+  store,
+  onClose,
+}: {
+  runId: string;
+  store: WorkspaceStore;
+  onClose: () => void;
+}) {
+  const [view] = useState(() => store.createTaskView());
+  const state = useSyncExternalStore(view.subscribe, view.snapshot);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const node = dialog.current;
+    if (node && !node.open) {
+      node.showModal();
+      close.current?.focus();
+    }
+    const request = new AbortController();
+    void view.action(() => view.openTaskById(runId, request.signal), false);
+    return () => request.abort();
+  }, [runId, view]);
+
+  return (
+    <dialog
+      ref={dialog}
+      className="run-modal-layer"
+      aria-label="运行详情"
+      onClose={onClose}
+      onKeyDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) event.currentTarget.close();
+      }}
+    >
+      <section className="run-modal">
+        <header className="run-modal-head">
+          <div>
+            <h2>运行详情</h2>
+            {state.task && (
+              <p className="muted small">
+                #{state.task.run_id.slice(0, 8)} ·{' '}
+                {STATUS_LABELS[state.task.status] ?? state.task.status}
+              </p>
+            )}
+          </div>
+          <button
+            ref={close}
+            type="button"
+            className="icon-btn"
+            aria-label="关闭运行详情"
+            title="关闭运行详情"
+            onClick={() => dialog.current?.close()}
+          >
+            <X aria-hidden="true" />
+          </button>
+        </header>
+        {state.notice && <p role="status">{state.notice}</p>}
+        {state.task ? (
+          <div className="run-modal-body">
+            <Conversation state={state} store={view} />
+            <Inspector state={state} store={view} />
+          </div>
+        ) : (
+          !state.notice && <p role="status">正在读取运行详情…</p>
+        )}
+      </section>
+    </dialog>
+  );
+}
+
 export function SchedulePage({
   store,
   onNotify,
   onConfirm,
-  onOpenRun,
 }: {
   store: WorkspaceStore;
   onNotify: Notify;
   onConfirm: (request: ConfirmRequest) => void;
-  onOpenRun: (runId: string) => void;
 }) {
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [loading, setLoading] = useState(true);
@@ -200,6 +293,7 @@ export function SchedulePage({
   const [expanded, setExpanded] = useState<string | null>(null);
   const [runs, setRuns] = useState<Record<string, ScheduleRun[]>>({});
   const [running, setRunning] = useState<string | null>(null);
+  const [openRunId, setOpenRunId] = useState<string | null>(null);
   const sequence = useRef(0);
   const models = Array.from(new Set(store.snapshot().models.map((item) => item.name)));
 
@@ -239,6 +333,12 @@ export function SchedulePage({
     if (expanded) void loadRuns(expanded);
   }, [load, loadRuns, expanded]);
 
+  const orderedSchedules = [...schedules].sort((a, b) => {
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+    const nextA = a.next_run_at ? new Date(a.next_run_at).getTime() : Number.POSITIVE_INFINITY;
+    const nextB = b.next_run_at ? new Date(b.next_run_at).getTime() : Number.POSITIVE_INFINITY;
+    return nextA - nextB;
+  });
   const expandedRuns = expanded ? runs[expanded] : undefined;
   const hasActiveRun = Boolean(
     expandedRuns?.some((run) => ['queued', 'running', 'paused'].includes(run.status)),
@@ -346,7 +446,7 @@ export function SchedulePage({
   const remove = (schedule: Schedule) => {
     onConfirm({
       title: `删除定时任务「${schedule.name}」？`,
-      description: '删除后不再按计划触发，运行记录也会一并移除。已提交的后台任务不受影响。',
+      description: '删除后不再按计划触发，运行记录也会一并移除。已提交的运行不受影响。',
       confirmLabel: '删除',
       destructive: true,
       onConfirm: async () => {
@@ -371,7 +471,7 @@ export function SchedulePage({
           <p className="muted">
             {schedules.length
               ? `${schedules.length} 个定时任务 · 已启用 ${schedules.filter((item) => item.enabled).length} 个`
-              : '按计划自动执行 Agent 任务，运行结果沉淀为后台任务记录'}
+              : '按计划自动执行 Agent 任务，运行结果与审批都保留在运行记录中'}
           </p>
         </div>
         <div className="schedule-head-actions">
@@ -623,7 +723,7 @@ export function SchedulePage({
         />
       ) : (
         <ul className="schedule-list" aria-label="定时任务列表">
-          {schedules.map((schedule) => {
+          {orderedSchedules.map((schedule) => {
             const state = scheduleState(schedule);
             const isExpanded = expanded === schedule.id;
             const list = runs[schedule.id];
@@ -663,11 +763,21 @@ export function SchedulePage({
                   <div>
                     <dt>下次运行</dt>
                     <dd>
-                      {schedule.enabled
-                        ? formatDateTime(schedule.next_run_at)
-                        : state.state === 'done'
-                          ? '已完成，不再触发'
-                          : '已暂停'}
+                      {schedule.enabled ? (
+                        <>
+                          {formatDateTime(schedule.next_run_at)}
+                          {schedule.next_run_at && (
+                            <span className="schedule-relative">
+                              {' '}
+                              · {relativeUntil(schedule.next_run_at)}
+                            </span>
+                          )}
+                        </>
+                      ) : state.state === 'done' ? (
+                        '已完成，不再触发'
+                      ) : (
+                        '已暂停'
+                      )}
                     </dd>
                   </div>
                   <div>
@@ -736,7 +846,10 @@ export function SchedulePage({
                               <button
                                 type="button"
                                 className="ghost-btn small"
-                                onClick={() => onOpenRun(run.run_id)}
+                                onClick={(event) => {
+                                  event.currentTarget.focus();
+                                  setOpenRunId(run.run_id);
+                                }}
                               >
                                 查看运行
                               </button>
@@ -751,6 +864,14 @@ export function SchedulePage({
             );
           })}
         </ul>
+      )}
+      {openRunId && (
+        <RunDetail
+          key={openRunId}
+          runId={openRunId}
+          store={store}
+          onClose={() => setOpenRunId(null)}
+        />
       )}
     </main>
   );

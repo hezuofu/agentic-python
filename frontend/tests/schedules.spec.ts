@@ -67,8 +67,16 @@ test('creates, pauses, edits and deletes a scheduled task', async ({ page }) => 
   await expect(page.locator('.schedule-card').filter({ hasText: name })).toHaveCount(0);
 });
 
-test('runs a scheduled task now and opens its background run', async ({ page }) => {
+test('runs a scheduled task now and opens its run detail in place', async ({ page }) => {
   const nav = await unlock(page);
+  const message = page.getByLabel('消息', { exact: true });
+  await message.fill('Keep this conversation selected');
+  await message.press('Enter');
+  const conversationReply = page.getByText('echo: Keep this conversation selected', {
+    exact: true,
+  });
+  await expect(conversationReply).toBeVisible();
+  await expect(message).toHaveValue('');
   await nav.getByRole('link', { name: '定时任务', exact: true }).click();
 
   const name = `立即执行-${Date.now()}`;
@@ -89,10 +97,35 @@ test('runs a scheduled task now and opens its background run', async ({ page }) 
   await expect(run).toContainText('手动运行');
   await expect(card.locator('.schedule-meta')).toContainText('已完成');
 
-  await run.getByRole('button', { name: '查看运行' }).click();
-  await expect(page).toHaveURL(/#\/tasks$/);
-  await expect(page.getByRole('main').getByRole('heading', { name: '后台任务' })).toBeVisible();
-  await expect(page.getByText('echo: 检查今日待办').first()).toBeVisible();
+  const trigger = run.getByRole('button', { name: '查看运行' });
+  await trigger.click();
+  const detail = page.getByRole('dialog', { name: '运行详情' });
+  await expect(detail).toBeVisible();
+  await expect(detail.getByRole('button', { name: '关闭运行详情' })).toBeFocused();
+  await expect(page).toHaveURL(/#\/schedules$/);
+  await expect(detail.getByText('echo: 检查今日待办').first()).toBeVisible();
+  for (let tab = 0; tab < 8; tab += 1) {
+    await page.keyboard.press('Tab');
+    expect(
+      await detail.evaluate(
+        (dialog) =>
+          dialog.contains(document.activeElement) || document.activeElement === document.body,
+      ),
+    ).toBe(true);
+  }
+  await page.keyboard.press('Escape');
+  await expect(detail).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  await trigger.click();
+  await detail.getByRole('button', { name: '关闭运行详情' }).click();
+  await expect(detail).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await expect(
+    page.getByRole('button', { name: 'Keep this conversation selected', exact: true }),
+  ).toHaveAttribute('aria-current', 'true');
+  await page.getByRole('link', { name: 'Agentic 首页' }).click();
+  await expect(conversationReply).toBeVisible();
 });
 
 test('rejects a one-time schedule in the past', async ({ page }) => {

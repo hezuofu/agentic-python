@@ -1,10 +1,12 @@
 import {
+  Activity,
   Bot,
   Brain,
   CircleCheck,
   CirclePause,
   CircleX,
   GitBranch,
+  ListTodo,
   LoaderCircle,
   Play,
   Plus,
@@ -14,7 +16,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   AgentInfo,
   AgentOutcome,
@@ -63,13 +65,39 @@ export function MemoryPage({ state, store }: { state: State; store: WorkspaceSto
   const [value, setValue] = useState('');
   const [editing, setEditing] = useState(false);
   const refresh = () => void store.action(() => store.loadMemories(), false);
-  const records = query.trim() ? state.memorySearch : state.memories;
+  const searching = Boolean(query.trim());
+  const records = searching ? state.memorySearch : state.memories;
+  const submitSearch = useRef<() => void>(undefined);
+
+  useEffect(() => {
+    const text = query.trim();
+    if (!text) return;
+    let request: AbortController | undefined;
+    const search = () => {
+      window.clearTimeout(timer);
+      request?.abort();
+      const { signal } = (request = new AbortController());
+      void store.action(() => store.searchMemory(text, signal), false);
+    };
+    const timer = window.setTimeout(search, 250);
+    submitSearch.current = search;
+    return () => {
+      window.clearTimeout(timer);
+      request?.abort();
+      submitSearch.current = undefined;
+    };
+  }, [query, store]);
+
   return (
-    <main className="page">
+    <main className="page memory-page">
       <PageHead
         icon={Brain}
         title="记忆"
-        subtitle={`${state.memories.length} 条长期记忆`}
+        subtitle={
+          searching
+            ? `找到 ${records.length} 条 · 共 ${state.memories.length} 条长期记忆`
+            : `${state.memories.length} 条长期记忆`
+        }
         onRefresh={refresh}
       />
       <div className="toolbar">
@@ -77,7 +105,7 @@ export function MemoryPage({ state, store }: { state: State; store: WorkspaceSto
           className="search-bar"
           onSubmit={(event) => {
             event.preventDefault();
-            void store.action(() => store.searchMemory(query), false);
+            submitSearch.current?.();
           }}
         >
           <Search aria-hidden="true" />
@@ -88,7 +116,7 @@ export function MemoryPage({ state, store }: { state: State; store: WorkspaceSto
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
-              if (!event.target.value.trim()) store.clearMemorySearch();
+              store.clearMemorySearch();
             }}
           />
           <button aria-label="查找">查找</button>
@@ -127,6 +155,7 @@ export function MemoryPage({ state, store }: { state: State; store: WorkspaceSto
               value={key}
               onChange={(event) => setKey(event.target.value)}
               required
+              autoFocus
             />
           </div>
           <div className="form-row">
@@ -151,37 +180,58 @@ export function MemoryPage({ state, store }: { state: State; store: WorkspaceSto
           </div>
         </form>
       )}
-      <ul className="card-grid cap-list">
-        {records.map((item: Memory) => (
-          <li key={item.key} className="item-card">
-            <div className="item-head">
-              <strong className="mono">{item.key}</strong>
-              <button
-                type="button"
-                className="icon-btn ghost danger"
-                title={`删除 ${item.key}`}
-                aria-label={`删除 ${item.key}`}
-                onClick={() =>
-                  void store.action(async () => {
-                    await store.deleteMemory(item.key);
-                    await store.loadMemories();
-                  })
-                }
-              >
-                <Trash2 />
-              </button>
-            </div>
-            <pre>{display(item.value)}</pre>
-            {Object.keys(item.metadata).length > 0 && (
-              <small className="muted">{display(item.metadata)}</small>
-            )}
-          </li>
-        ))}
-      </ul>
+      {records.length > 0 && (
+        <ul className="card-grid cap-list memory-grid" aria-label="记忆列表">
+          {records.map((item: Memory) => (
+            <li key={item.key} className="item-card memory-card">
+              <div className="item-head">
+                <span className="memory-key mono" title={item.key}>
+                  {item.key}
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn ghost danger"
+                  title={`删除 ${item.key}`}
+                  aria-label={`删除 ${item.key}`}
+                  onClick={() =>
+                    void store.action(async () => {
+                      await store.deleteMemory(item.key);
+                      await store.loadMemories();
+                    })
+                  }
+                >
+                  <Trash2 />
+                </button>
+              </div>
+              <p className="memory-value">{display(item.value)}</p>
+              {Object.keys(item.metadata).length > 0 && (
+                <div className="memory-meta">
+                  {Object.entries(item.metadata).map(([metaKey, metaValue]) => (
+                    <span className="tag" key={metaKey}>
+                      {metaKey}:{' '}
+                      {typeof metaValue === 'string' ? metaValue : JSON.stringify(metaValue)}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       {!records.length && (
         <div className="empty-state">
-          <Brain />
-          <p>{query.trim() ? '没有匹配的记忆' : '还没有记住任何内容'}</p>
+          <Brain aria-hidden="true" />
+          <h3>{searching ? '没有匹配的记忆' : '还没有记住任何内容'}</h3>
+          <p>
+            {searching
+              ? '换个关键词试试，或清空搜索查看全部记忆。'
+              : '告诉 Agent 你的偏好、背景和常用约定，或手动添加一条；对话时会自动参考这里的内容。'}
+          </p>
+          {!searching && !editing && (
+            <button type="button" className="primary" onClick={() => setEditing(true)}>
+              <Plus /> 记住第一条
+            </button>
+          )}
         </div>
       )}
     </main>
@@ -369,22 +419,42 @@ export function AgentsPage({ state, store }: { state: State; store: WorkspaceSto
         onRefresh={() => void store.action(() => store.loadAgents(), false)}
       />
 
-      <div className="stat-row">
-        <div className="stat">
-          <span className="stat-label">智能体</span>
-          <strong>{agents.length}</strong>
+      <div className="stat-row cc-stats">
+        <div className="stat" data-tone="brand">
+          <span className="stat-icon">
+            <Bot aria-hidden="true" />
+          </span>
+          <div>
+            <span className="stat-label">智能体</span>
+            <strong>{agents.length}</strong>
+          </div>
         </div>
-        <div className="stat">
-          <span className="stat-label">计划任务</span>
-          <strong>{tasks.length}</strong>
+        <div className="stat" data-tone="brand">
+          <span className="stat-icon">
+            <ListTodo aria-hidden="true" />
+          </span>
+          <div>
+            <span className="stat-label">计划任务</span>
+            <strong>{tasks.length}</strong>
+          </div>
         </div>
-        <div className="stat">
-          <span className="stat-label">已完成</span>
-          <strong>{succeeded}</strong>
+        <div className="stat" data-tone="success">
+          <span className="stat-icon">
+            <CircleCheck aria-hidden="true" />
+          </span>
+          <div>
+            <span className="stat-label">已完成</span>
+            <strong>{succeeded}</strong>
+          </div>
         </div>
-        <div className="stat">
-          <span className="stat-label">状态</span>
-          <strong>{state.orchestrationRunning ? '编排中' : '空闲'}</strong>
+        <div className="stat" data-tone={state.orchestrationRunning ? 'active' : 'muted'}>
+          <span className="stat-icon">
+            <Activity aria-hidden="true" />
+          </span>
+          <div>
+            <span className="stat-label">状态</span>
+            <strong>{state.orchestrationRunning ? '编排中' : '空闲'}</strong>
+          </div>
         </div>
       </div>
 
@@ -403,7 +473,9 @@ export function AgentsPage({ state, store }: { state: State; store: WorkspaceSto
               </span>
               <div className="agent-body">
                 <strong>{agent.name}</strong>
-                <p className="muted small">{agent.description || '暂无描述'}</p>
+                <p className="muted small">
+                  {agent.description || '通用对话智能体，可直接安排任务'}
+                </p>
                 <div className="tool-tags">
                   {agent.tools.length ? (
                     agent.tools.slice(0, 4).map((tool) => (
@@ -419,12 +491,13 @@ export function AgentsPage({ state, store }: { state: State; store: WorkspaceSto
               </div>
               <button
                 type="button"
-                className="icon-btn solid"
+                className="agent-add"
                 title={`为 ${agent.name} 安排任务`}
                 aria-label={`为 ${agent.name} 安排任务`}
                 onClick={() => addTask(agent.name)}
               >
-                <Plus />
+                <Plus aria-hidden="true" />
+                <span aria-hidden="true">安排任务</span>
               </button>
             </article>
           ))}

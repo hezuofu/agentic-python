@@ -7,6 +7,7 @@ import {
   Plus,
   Puzzle,
   RefreshCw,
+  Search,
   Trash2,
   Wrench,
 } from 'lucide-react';
@@ -73,6 +74,7 @@ export function ExtensionsPage({
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
 
   const reload = useCallback(async () => {
     try {
@@ -95,6 +97,33 @@ export function ExtensionsPage({
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  const needle = query.trim().toLowerCase();
+  const matches = (...fields: (string | null | undefined)[]) =>
+    !needle || fields.some((value) => value?.toLowerCase().includes(needle));
+  const visibleSkills = skills.filter((skill) =>
+    matches(skill.name, skill.description, skill.author, skill.plugin_id),
+  );
+  const visibleServers = servers.filter((server) =>
+    matches(
+      server.name,
+      server.description,
+      server.url,
+      server.plugin_id,
+      ...server.tools.flatMap((tool) => [tool.name, tool.description]),
+    ),
+  );
+  const visiblePlugins = plugins.filter((plugin) =>
+    matches(plugin.name, plugin.description, plugin.id, ...plugin.skills, ...plugin.connectors),
+  );
+  const visibleTotal =
+    tab === 'skills'
+      ? visibleSkills.length
+      : tab === 'connectors'
+        ? visibleServers.length
+        : visiblePlugins.length;
+  const total =
+    tab === 'skills' ? skills.length : tab === 'connectors' ? servers.length : plugins.length;
 
   return (
     <main className="page ext-page">
@@ -147,9 +176,38 @@ export function ExtensionsPage({
         </p>
       )}
 
-      {tab === 'skills' ? (
+      <div className="toolbar ext-toolbar">
+        <div className="search-bar">
+          <Search aria-hidden="true" />
+          <input
+            type="search"
+            aria-label="搜索扩展"
+            placeholder="搜索技能、连接器或插件"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </div>
+        {needle && (
+          <span className="muted small">
+            {visibleTotal} / {total} 项匹配
+          </span>
+        )}
+      </div>
+
+      {needle && visibleTotal === 0 ? (
+        <EmptyState
+          icon={Search}
+          title="没有匹配的扩展"
+          description="换个关键词试试，或清空搜索查看全部技能、MCP 连接器与插件。"
+          action={
+            <button type="button" className="ghost-btn" onClick={() => setQuery('')}>
+              清空搜索
+            </button>
+          }
+        />
+      ) : tab === 'skills' ? (
         <SkillsTab
-          skills={skills}
+          skills={visibleSkills}
           loading={loading}
           store={store}
           reload={reload}
@@ -157,7 +215,7 @@ export function ExtensionsPage({
         />
       ) : tab === 'connectors' ? (
         <McpTab
-          servers={servers}
+          servers={visibleServers}
           loading={loading}
           store={store}
           reload={reload}
@@ -165,7 +223,7 @@ export function ExtensionsPage({
           onConfirm={onConfirm}
         />
       ) : (
-        <PluginsTab plugins={plugins} store={store} reload={reload} onNotify={onNotify} />
+        <PluginsTab plugins={visiblePlugins} store={store} reload={reload} onNotify={onNotify} />
       )}
     </main>
   );

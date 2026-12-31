@@ -44,6 +44,33 @@ test('browses the capability screens and extension tabs', async ({ page }) => {
   await expect(page.locator('.cc-agent-card')).toHaveCount(3);
 });
 
+test('cancels superseded memory searches', async ({ page }) => {
+  await unlock(page);
+  await page.getByRole('link', { name: '记忆', exact: true }).click();
+  const search = page.getByRole('searchbox', { name: '搜索记忆' });
+  const slow = Promise.withResolvers<void>();
+  await page.route('**/v1/memory/search', async (route) => {
+    const query = route.request().postDataJSON().value;
+    if (query === 'old') await slow.promise;
+    await route.fulfill({ json: [{ key: `${query}.result`, value: query, metadata: {} }] });
+  });
+
+  try {
+    const old = page.waitForRequest('**/v1/memory/search');
+    await search.fill('old');
+    const oldRequest = await old;
+    const canceled = page.waitForEvent('requestfailed', (request) => request === oldRequest);
+    await search.fill('new');
+    await canceled;
+    await expect(page.getByText('new.result', { exact: true })).toBeVisible();
+  } finally {
+    slow.resolve();
+  }
+  await expect(page.getByText('old.result', { exact: true })).toHaveCount(0);
+  await search.clear();
+  await expect(page.getByText('new.result', { exact: true })).toHaveCount(0);
+});
+
 test('inspects and toggles skills and plugins', async ({ page }) => {
   await unlock(page);
   await page.getByRole('link', { name: '扩展', exact: true }).click();
@@ -159,7 +186,12 @@ test('manages models from settings only', async ({ page }) => {
   await card.getByRole('button', { name: `启用模型 ${name}` }).click();
   await page.getByRole('button', { name: '关闭设置' }).click();
 
+  // There is no standalone models route: `/models` falls back to the chat shell.
   await page.goto('/#/models');
+  await expect(page.getByRole('heading', { name: /今天，想聊点什么/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '模型管理' })).toHaveCount(0);
+  await page.getByRole('link', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: '模型', exact: true }).click();
   await expect(card).toBeVisible();
   await card.getByRole('button', { name: `删除模型 ${name}` }).click();
   await page.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click();

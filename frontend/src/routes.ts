@@ -1,7 +1,6 @@
 export const baseRoutes = [
   'sessions',
   'schedules',
-  'tasks',
   'knowledge',
   'artifacts',
   'memory',
@@ -9,7 +8,6 @@ export const baseRoutes = [
   'connectors',
   'plugins',
   'agents',
-  'models',
 ] as const;
 
 // Only settings remains as an overlay; every other former overlay had no
@@ -25,7 +23,6 @@ export const routes: readonly Route[] = [...baseRoutes, ...overlayRoutes];
 export const pageTitles: Record<Route, string> = {
   sessions: '对话',
   schedules: '定时任务',
-  tasks: '后台任务',
   knowledge: '知识库',
   artifacts: '产物',
   memory: '记忆',
@@ -33,7 +30,6 @@ export const pageTitles: Record<Route, string> = {
   connectors: '扩展',
   plugins: '扩展',
   agents: '多智能体',
-  models: '模型管理',
   settings: '设置',
 };
 

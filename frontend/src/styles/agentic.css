@@ -982,6 +982,8 @@ textarea {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .thread {
@@ -1012,6 +1014,9 @@ textarea {
 .msg {
   display: flex;
   gap: 12px;
+  /* Long threads skip layout and paint for messages outside the viewport. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
 }
 
 .msg.user {
@@ -1088,6 +1093,13 @@ textarea {
 
 .markdown p {
   margin: 0.55em 0;
+  text-wrap: pretty;
+}
+
+.markdown h1,
+.markdown h2,
+.markdown h3 {
+  text-wrap: balance;
 }
 
 .markdown ul,
@@ -8594,4 +8606,553 @@ textarea {
 
 .msg {
   scroll-margin-top: 16px;
+}
+
+.page-loading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* Explicit motion preference from settings. When it is "system" the media
+   query below applies instead. */
+:root[data-motion='on'] *,
+:root[data-motion='on'] *::before,
+:root[data-motion='on'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-motion='system'] *,
+  :root[data-motion='system'] *::before,
+  :root[data-motion='system'] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ---------- Mainstream agent surface polish ---------- */
+
+/* Home starter prompts as scannable cards, like current chat-first agents. */
+.suggestions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: min(620px, 100%);
+  margin-top: 22px;
+}
+
+.suggestion-card {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 11px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  text-align: left;
+  white-space: normal;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.15s ease;
+}
+
+.suggestion-card:hover:not(:disabled) {
+  border-color: var(--accent-line);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-1px);
+}
+
+.suggestion-icon {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.suggestion-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.suggestion-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.suggestion-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.suggestion-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+@media (max-width: 560px) {
+  .suggestions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Assistant identity mark shared by persisted and live replies. */
+.msg-avatar {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.msg-avatar svg {
+  width: 12px;
+  height: 12px;
+}
+
+.tool-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tool-state svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Reveal per-message actions on hover/focus; touch devices keep them visible. */
+@media (hover: hover) and (pointer: fine) {
+  .msg .message-actions {
+    opacity: 0;
+    transition: opacity 0.12s ease;
+  }
+
+  .msg:hover .message-actions,
+  .msg:focus-within .message-actions {
+    opacity: 1;
+  }
+}
+
+/* Streaming caret on the live reply. */
+.msg.live[data-streaming='true']
+  .markdown
+  > :last-child:not(pre):not(table):not(ul):not(ol):not(blockquote)::after {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: -0.16em;
+  border-radius: 1.5px;
+  background: var(--accent);
+  animation: caret-blink 1s steps(2, start) infinite;
+}
+
+@keyframes caret-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+/* The trailing reply stays fully rendered so auto-scroll measures its real
+   height instead of the content-visibility placeholder. */
+.thread > .msg:last-of-type {
+  content-visibility: visible;
+}
+
+/* On the home screen the composer sits mid-page, so upward popovers would be
+   clipped by the scroll container. Open them downward where space is free. */
+.conversation.home .tool-popover {
+  bottom: auto;
+  top: calc(100% + 8px);
+}
+
+.conversation.home .prompt-popover {
+  max-height: min(280px, 34dvh);
+}
+
+.home-hint {
+  margin-top: 16px;
+  font-size: 12px;
+  color: var(--muted-2);
+  letter-spacing: 0.01em;
+}
+
+/* ---------- Per-page refinements ---------- */
+
+/* Empty states that offer a next step behave like onboarding cards. */
+.empty-state a.primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 8px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.empty-state a.primary:hover {
+  background: var(--accent-700);
+  border-color: var(--accent-700);
+}
+
+.empty-state p {
+  max-width: 460px;
+  line-height: 1.6;
+}
+
+.empty-state > button.primary {
+  margin-top: 6px;
+}
+
+/* Task board: counts in filters and a full-width empty state. */
+.chip-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.chip[aria-pressed='true'] .chip-count {
+  background: var(--surface);
+  color: var(--accent-700);
+}
+
+.task-page[data-empty='true'] .task-board {
+  width: 100%;
+}
+
+.task-page .empty-state.small {
+  padding: 24px 18px;
+  gap: 8px;
+}
+
+.task-page[data-empty='true'] .empty-state.small {
+  flex: 1;
+  justify-content: center;
+}
+
+.task-page .empty-state.small p {
+  max-width: 340px;
+}
+
+/* Memory cards read like notes, not form fields. */
+.memory-grid {
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+}
+
+.memory-card {
+  gap: 10px;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.memory-card:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-md);
+}
+
+.memory-card .item-head {
+  justify-content: space-between;
+}
+
+.memory-key {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--accent-700);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.memory-value {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.memory-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* Agent command center: iconized stat cards and an explicit action button. */
+.cc-stats .stat {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.stat-icon {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.stat-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.stat[data-tone='success'] .stat-icon {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.stat[data-tone='muted'] .stat-icon {
+  background: var(--hover);
+  color: var(--muted);
+}
+
+.cc-stats .stat > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agent-add {
+  flex: none;
+  align-self: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--accent-700);
+  font-size: 12px;
+}
+
+.agent-add:hover:not(:disabled) {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.agent-add svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Schedules: relative next-run hint next to the absolute time. */
+.schedule-relative {
+  color: var(--muted-2);
+  font-size: 12px;
+}
+
+/* Models: state-aware card framing and tinted status tags. */
+.model-card[data-default='true'] {
+  border-color: var(--accent-line);
+}
+
+.model-card[data-enabled='false'] {
+  background: var(--surface-2);
+}
+
+.tag.tag-accent {
+  background: var(--accent-soft);
+  color: var(--accent-700);
+}
+
+.tag.tag-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.tag.tag-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* Extensions: shared search toolbar above the active tab. */
+.ext-toolbar {
+  margin-bottom: 10px;
+}
+
+.ext-toolbar .search-bar {
+  max-width: 380px;
+}
+
+/* Artifacts page empty state fills the content area politely. */
+.artifacts-page .artifacts-empty {
+  min-height: 360px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+/* Knowledge list rows: quick favorite toggle next to each document. */
+.knowledge-row-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.knowledge-row-item .knowledge-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.knowledge-fav {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted-2);
+}
+
+.knowledge-fav:hover:not(:disabled) {
+  background: var(--warn-soft);
+  border-color: transparent;
+  color: var(--warn);
+}
+
+.knowledge-fav.is-active {
+  color: var(--warn);
+}
+
+.knowledge-fav.is-active svg {
+  fill: currentColor;
+}
+
+/* ---------- Scheduled run detail overlay ---------- */
+
+.run-modal-layer {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  color: inherit;
+  background: transparent;
+}
+
+.run-modal-layer[open] {
+  display: flex;
+}
+
+.run-modal-layer::backdrop {
+  background: var(--backdrop);
+}
+
+.run-modal {
+  width: min(1180px, 100%);
+  height: min(780px, 100%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+
+.run-modal-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.run-modal-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.run-modal-head p {
+  margin: 2px 0 0;
+}
+
+.run-modal-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.run-modal-body .conversation {
+  min-height: 0;
+}
+
+.run-modal-body .conversation-inspector {
+  height: 100%;
+  min-width: 360px;
+}
+
+@media (max-width: 860px) {
+  .run-modal-layer {
+    padding: 0;
+  }
+
+  .run-modal {
+    width: 100%;
+    height: 100%;
+    border: none;
+    border-radius: 0;
+  }
+
+  .run-modal-body .inspector {
+    display: none;
+  }
+}
+
+/* Home suggestions lay out evenly with three starter cards. */
+.suggestions {
+  width: min(720px, 100%);
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
 }

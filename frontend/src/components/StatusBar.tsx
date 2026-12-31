@@ -1,29 +1,47 @@
-import { Activity, Bot, Clock, Command, Monitor, Moon, Sun } from 'lucide-react';
+import { Activity, Bot, Command, Monitor, Moon, Sun } from 'lucide-react';
+import { memo } from 'react';
 import type { Preferences, Theme } from '../preferences';
-import type { Route } from '../routes';
 import type { WorkspaceStore } from '../workspaceStore';
 
-export function StatusBar({
-  state,
-  prefs,
-  theme,
-  onToggleTheme,
-  onOpenCommand,
-  onNavigate,
-  onToggleHud,
-}: {
+type StatusBarProps = {
   state: ReturnType<WorkspaceStore['snapshot']>;
   prefs: Preferences;
   theme: Theme;
   onToggleTheme: () => void;
   onOpenCommand: () => void;
-  onNavigate: (route: Route) => void;
   onToggleHud: () => void;
-}) {
+};
+
+function statusBarEqual(previous: StatusBarProps, next: StatusBarProps): boolean {
+  const a = previous.state;
+  const b = next.state;
+  return (
+    previous.prefs.hud === next.prefs.hud &&
+    previous.theme === next.theme &&
+    previous.onToggleTheme === next.onToggleTheme &&
+    previous.onOpenCommand === next.onOpenCommand &&
+    previous.onToggleHud === next.onToggleHud &&
+    a.ready === b.ready &&
+    a.tasks === b.tasks &&
+    a.model === b.model &&
+    a.models === b.models &&
+    a.agents === b.agents &&
+    a.busy === b.busy &&
+    a.history === b.history &&
+    a.version === b.version &&
+    Boolean(a.run?.approval) === Boolean(b.run?.approval)
+  );
+}
+
+function StatusBarView({
+  state,
+  prefs,
+  theme,
+  onToggleTheme,
+  onOpenCommand,
+  onToggleHud,
+}: StatusBarProps) {
   const awaiting = state.tasks.filter(({ status }) => status === 'paused').length;
-  const active = state.tasks.filter(({ status }) =>
-    ['queued', 'running', 'paused'].includes(status),
-  ).length;
   const model = state.model ?? state.models.find((item) => item.default)?.name;
   const dotState = !state.ready
     ? 'locked'
@@ -45,17 +63,6 @@ export function StatusBar({
             <Bot aria-hidden="true" />
             Agents {state.agents.length}
           </span>
-          {active > 0 && (
-            <button
-              type="button"
-              className="statusbar-item statusbar-link"
-              onClick={() => onNavigate('tasks')}
-            >
-              <Clock aria-hidden="true" />
-              任务 {active}
-              {awaiting > 0 ? ` · ${awaiting} 待审批` : ''}
-            </button>
-          )}
           {state.models.length > 0 && (
             <span className="statusbar-item statusbar-hide-sm">{model}</span>
           )}
@@ -108,3 +115,5 @@ export function StatusBar({
     </footer>
   );
 }
+
+export const StatusBar = memo(StatusBarView, statusBarEqual);

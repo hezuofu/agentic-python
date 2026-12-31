@@ -2,8 +2,8 @@
 
 The React UI uses strict TypeScript and Vite. The app opens on the message
 composer. Its sidebar includes new chat, search, project switcher, chat history and the
-capability screens (tasks, artifacts, memory, skills, connectors, agents); a
-conversation column with plan and execute composer modes, model selection
+capability screens (schedules, knowledge, artifacts, memory, skills, connectors,
+agents); a conversation column with plan and execute composer modes, model selection
 (`GET /v1/models` and the `model` chat field), per-call or automatic approval
 mode, a working-directory hint, text attachments, browser voice input, live
 tool trace, approval cards and steering; and a collapsible run-details panel
@@ -19,8 +19,10 @@ stream only carries tool names and call identifiers. The server owns the
 optional skill catalog.
 
 `src/components/Sidebar.tsx` renders navigation, history and projects;
-`Conversation.tsx`, `TaskPage.tsx` and `Inspector.tsx` render the conversation
-view, task board and run details; `Capabilities.tsx` renders the memory,
+`Conversation.tsx` and `Inspector.tsx` render the conversation view and run
+details; `pages/SchedulePage.tsx` hosts scheduled runs and opens their details
+in a modal without changing the selected conversation; `pages/ModelsPage.tsx`
+exposes the model manager embedded in settings; `Capabilities.tsx` renders the memory,
 skills, connectors and multi-agent command-center screens.
 `src/workspaceStore.ts` coordinates server snapshots
 and active runs. `src/contracts.ts`, `src/api.ts`, and `src/sse.ts` define the
