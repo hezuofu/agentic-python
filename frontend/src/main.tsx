@@ -2,7 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { applyTheme, readTheme } from './preferences';
-import '../workspace.css';
+import './styles/agentic.css';
 
 applyTheme(readTheme());
 
