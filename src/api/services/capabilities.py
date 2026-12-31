@@ -9,7 +9,7 @@ import sqlite3
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import closing
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from agentic.agent import Agent
 from agentic.mcp import MCPRegistry
@@ -33,6 +33,14 @@ if TYPE_CHECKING:
     from api.services.plugins import PluginCatalog
 
 
+class ModelDirectory(Protocol):
+    """Read-only model listing shared by env catalogs and persisted model stores."""
+
+    def list_models(self) -> list[ModelView]: ...
+
+    def allows(self, name: str) -> bool: ...
+
+
 class ModelCatalog:
     """Models available on the configured Chat Completions endpoint."""
 
@@ -48,7 +56,7 @@ class ModelCatalog:
         ordered = [primary, *alternatives] if primary else alternatives
         return cls(ordered)
 
-    def list(self) -> list[ModelView]:
+    def list_models(self) -> list[ModelView]:
         return [ModelView(name=name, default=name == self.default) for name in self.names]
 
     def allows(self, name: str) -> bool:
@@ -86,7 +94,7 @@ class MemoryBrowser:
         db.row_factory = sqlite3.Row
         return db
 
-    def list(self, principal: TenantPrincipal, *, limit: int = 100) -> list[MemoryView]:
+    def list_memories(self, principal: TenantPrincipal, *, limit: int = 100) -> list[MemoryView]:
         if type(limit) is not int or not 1 <= limit <= 1000:
             raise CapabilityError("invalid_limit", 422)
         with tenant_scope(principal), closing(self._connect()) as db:
@@ -174,7 +182,7 @@ class SkillBrowser:
             return None
         return next((item for item in self._catalog.metadata if item.name == name), None)
 
-    def list(self, principal: TenantPrincipal | None) -> list[SkillView]:
+    def list_skills(self, principal: TenantPrincipal | None) -> list[SkillView]:
         if not self._allowed(principal):
             return []
         disabled = _disabled_names(self._config)
@@ -270,6 +278,7 @@ class SkillBrowser:
             disabled.add(name)
         self._config.put("capabilities", {_DISABLED_SKILLS_KEY: sorted(disabled)})
         if plugin_owned is not None:
+            assert self._plugins is not None
             record, skill = plugin_owned
             return SkillView(
                 name=skill.name,
@@ -316,7 +325,7 @@ class SkillRuntimeSource:
             if subset.metadata:
                 catalogs.append(subset)
         if self._plugins is not None:
-            for record in self._plugins.list():
+            for record in self._plugins.list_plugins():
                 if record.error is not None or record.catalog is None:
                     continue
                 if not self._plugins.plugin_enabled(record.id):
@@ -340,7 +349,7 @@ class ConnectorBrowser:
         self._direct_tools = frozenset(direct_tools)
         self._timeout = timeout
 
-    def list(self, principal: TenantPrincipal | None) -> list[ConnectorView]:
+    def list_connectors(self, principal: TenantPrincipal | None) -> list[ConnectorView]:
         if self._registry is None or principal is None:
             return []
         allowed = principal.agents.get(self._agent, ())
@@ -387,7 +396,7 @@ class AgentBrowser:
         self._agents = dict(agents or {})
         self._principal_agent = principal_agent
 
-    def list(self, principal: TenantPrincipal | None) -> list[AgentView]:
+    def list_agents(self, principal: TenantPrincipal | None) -> list[AgentView]:
         if principal is None:
             return []
         views: list[AgentView] = []
@@ -397,13 +406,14 @@ class AgentBrowser:
             description = agent.metadata.get("description")
             if not isinstance(description, str):
                 description = agent.instructions if isinstance(agent.instructions, str) else ""
+            agent_tools = agent.tools if isinstance(agent.tools, list) else []
             views.append(
                 AgentView(
                     name=name,
                     description=description,
                     tools=[
                         tool.name
-                        for tool in agent.tools
+                        for tool in agent_tools
                         if hasattr(tool, "name") and tool.name in principal.agents[name]
                     ],
                 )

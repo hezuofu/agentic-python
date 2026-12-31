@@ -251,11 +251,12 @@ class ServerStorageBackend(StorageBackend):
 
         def read() -> sqlite3.Row | None:
             with closing(self._open()) as db:
-                return db.execute(
+                row: sqlite3.Row | None = db.execute(
                     "SELECT name, media_type, length(content) AS size, etag "
                     "FROM server_files WHERE key=?",
                     (key,),
                 ).fetchone()
+                return row
 
         row = await asyncio.to_thread(read)
         if row is None:

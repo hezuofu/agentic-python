@@ -108,7 +108,7 @@ class JobQueue:
             raise WorkspaceError("task_not_found", 404)
         return job
 
-    def list(self, principal: TenantPrincipal) -> list[TaskView]:
+    def list_tasks(self, principal: TenantPrincipal) -> list[TaskView]:
         owner = self._owner(principal)
         return [job.view() for job in reversed(self.jobs.values()) if job.owner == owner]
 

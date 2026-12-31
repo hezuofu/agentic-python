@@ -25,7 +25,7 @@ from api.services.capabilities import (
     CapabilityError,
     ConnectorBrowser,
     MemoryBrowser,
-    ModelCatalog,
+    ModelDirectory,
     SkillBrowser,
 )
 
@@ -38,14 +38,14 @@ def capabilities_router(
     skills: SkillBrowser | None,
     connectors: ConnectorBrowser | None,
     agents: AgentBrowser | None,
-    models: ModelCatalog | None,
+    models: ModelDirectory | None,
     identity: PrincipalDependency,
 ) -> APIRouter:
     router = APIRouter(prefix="/v1")
 
     @router.get("/models", response_model=list[ModelView])
     def list_models(principal: Annotated[TenantPrincipal, Depends(identity)]):
-        return models.list() if models is not None else []
+        return models.list_models() if models is not None else []
 
     if memory_browser is not None:
 
@@ -54,7 +54,7 @@ def capabilities_router(
             principal: Annotated[TenantPrincipal, Depends(identity)],
             limit: Annotated[int, Query(ge=1, le=1000)] = 100,
         ):
-            return memory_browser.list(principal, limit=limit)
+            return memory_browser.list_memories(principal, limit=limit)
 
         @router.post("/memory/search", response_model=list[MemoryView])
         async def search_memory(
@@ -83,13 +83,13 @@ def capabilities_router(
 
         @router.get("/skills", response_model=list[SkillView])
         def list_skills(principal: Annotated[TenantPrincipal | None, Depends(identity)]):
-            return skills.list(principal)
+            return skills.list_skills(principal)
 
     if connectors is not None:
 
         @router.get("/connectors", response_model=list[ConnectorView])
         def list_connectors(principal: Annotated[TenantPrincipal | None, Depends(identity)]):
-            return connectors.list(principal)
+            return connectors.list_connectors(principal)
 
         @router.post("/connectors/{name}/call")
         async def call_connector(
@@ -103,7 +103,7 @@ def capabilities_router(
 
         @router.get("/agents", response_model=list[AgentView])
         def list_agents(principal: Annotated[TenantPrincipal | None, Depends(identity)]):
-            return agents.list(principal)
+            return agents.list_agents(principal)
 
         @router.post("/agents/orchestrate", response_model=OrchestrateResult)
         async def orchestrate(

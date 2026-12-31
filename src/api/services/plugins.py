@@ -88,7 +88,7 @@ class PluginCatalog:
     def reload(self) -> list[PluginRecord]:
         self._records = self._scan()
         self._loaded = True
-        return self.list()
+        return self.list_plugins()
 
     def _ensure(self) -> None:
         if not self._loaded:
@@ -194,7 +194,7 @@ class PluginCatalog:
             servers.append(PluginServer(plugin_id, key, key, url, headers, allowed, timeout_ms))
         return tuple(servers)
 
-    def list(self) -> list[PluginRecord]:
+    def list_plugins(self) -> list[PluginRecord]:
         self._ensure()
         return [self._records[key] for key in sorted(self._records)]
 
@@ -235,20 +235,23 @@ class PluginCatalog:
     def skills(self) -> list[tuple[PluginRecord, PluginSkill]]:
         return [
             (record, skill)
-            for record in self.list()
+            for record in self.list_plugins()
             if record.error is None
             for skill in record.skills
         ]
 
     def servers(self) -> list[PluginServer]:
         return [
-            server for record in self.list() if record.error is None for server in record.servers
+            server
+            for record in self.list_plugins()
+            if record.error is None
+            for server in record.servers
         ]
 
     def catalogs(self) -> list[LocalSkillCatalog]:
         return [
             record.catalog
-            for record in self.list()
+            for record in self.list_plugins()
             if record.error is None and record.catalog is not None
         ]
 

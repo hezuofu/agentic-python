@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 from agentic.tenancy import TenantPrincipal
+from api.schemas.artifacts import FileView
 from api.schemas.knowledge import (
     KnowledgeDocumentDetail,
     KnowledgeDocumentView,
@@ -193,7 +194,7 @@ class KnowledgeService:
 
     @staticmethod
     def _folder_row(db: sqlite3.Connection, principal: TenantPrincipal, id: str) -> sqlite3.Row:
-        row = db.execute(
+        row: sqlite3.Row | None = db.execute(
             "SELECT * FROM knowledge_folders WHERE id=? AND tenant=? AND subject=?",
             (id, principal.tenant_id, principal.subject),
         ).fetchone()
@@ -319,7 +320,7 @@ class KnowledgeService:
 
     @staticmethod
     def _doc_row(db: sqlite3.Connection, principal: TenantPrincipal, id: str) -> sqlite3.Row:
-        row = db.execute(
+        row: sqlite3.Row | None = db.execute(
             "SELECT * FROM knowledge_documents WHERE id=? AND tenant=? AND subject=?",
             (id, principal.tenant_id, principal.subject),
         ).fetchone()
@@ -647,7 +648,7 @@ class KnowledgeService:
         if self.artifacts is None:
             return []
         files = self.artifacts.list_files(principal)
-        grouped: dict[str, list] = {}
+        grouped: dict[str, list[FileView]] = {}
         for item in files:
             grouped.setdefault(item.run_id, []).append(item)
         groups: list[KnowledgeTaskGroup] = []
@@ -706,12 +707,13 @@ class KnowledgeService:
     def _saved_artifact(
         db: sqlite3.Connection, principal: TenantPrincipal, file_id: str, uri: str
     ) -> sqlite3.Row | None:
-        return db.execute(
+        row: sqlite3.Row | None = db.execute(
             "SELECT * FROM knowledge_documents WHERE tenant=? AND subject=? AND source='artifact' "
             "AND (artifact_id=? OR (artifact_id IS NULL AND COALESCE(legacy_uri, uri)=?)) "
             "ORDER BY artifact_id IS NULL, rowid LIMIT 1",
             (principal.tenant_id, principal.subject, file_id, uri),
         ).fetchone()
+        return row
 
     def _commit_artifact_copy(
         self,
@@ -758,7 +760,7 @@ class KnowledgeService:
         data: bytes,
     ) -> sqlite3.Row:
         now = _stamp()
-        values = {
+        values: dict[str, Any] = {
             "id": uuid4().hex,
             "tenant": principal.tenant_id,
             "subject": principal.subject,

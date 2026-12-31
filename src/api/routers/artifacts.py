@@ -20,7 +20,7 @@ def artifact_router(store: ArtifactStore, identity: PrincipalDependency) -> APIR
         principal: Annotated[TenantPrincipal, Depends(identity)],
     ) -> list[ArtifactView]:
         response.headers.update(_HEADERS)
-        return store.list(principal, run_id)
+        return store.list_artifacts(principal, run_id)
 
     @router.get("/{artifact_id}")
     async def preview(

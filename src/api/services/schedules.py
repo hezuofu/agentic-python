@@ -208,7 +208,7 @@ class ScheduleService:
         )
 
     @staticmethod
-    def _trigger(row: Mapping[str, Any]) -> ScheduleTrigger:
+    def _trigger(row: Mapping[str, Any] | sqlite3.Row) -> ScheduleTrigger:
         return ScheduleTrigger(
             kind=row["kind"],
             run_at=_parse_utc(row["run_at"]),
@@ -291,7 +291,7 @@ class ScheduleService:
 
     # ---- CRUD --------------------------------------------------------------
 
-    def list(self, principal: TenantPrincipal) -> list[ScheduleView]:
+    def list_schedules(self, principal: TenantPrincipal) -> list[ScheduleView]:
         with closing(self._open()) as db, db:
             self._sync(db, principal)
             rows = db.execute(
@@ -462,7 +462,7 @@ class ScheduleService:
     def _dispatch(
         self,
         principal: TenantPrincipal,
-        row: Mapping[str, Any],
+        row: Mapping[str, Any] | sqlite3.Row,
         *,
         trigger: Literal["schedule", "manual"],
         scheduled_for: str | None,
@@ -576,7 +576,7 @@ class ScheduleService:
         with closing(self._open()) as db, db:
             # Look at the current trigger under the same write lock used to advance it.
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute(
+            row: sqlite3.Row | None = db.execute(
                 "SELECT * FROM schedules WHERE id=? AND enabled=1 AND next_run_at=?",
                 (schedule_id, expected),
             ).fetchone()

@@ -38,7 +38,7 @@ from api.schemas.runs import ApprovalSubmission, ApprovalView
 from api.schemas.tasks import JobResult, JobStatus
 from api.services.activity import ActivityMetrics, project_event
 from api.services.artifacts import ArtifactStore
-from api.services.capabilities import ModelCatalog
+from api.services.capabilities import ModelCatalog, ModelDirectory
 from api.services.jobs import Job, JobQueue
 from api.services.run_controls import RunControls
 from api.services.task_store import SQLiteTaskStore
@@ -120,7 +120,7 @@ class RunService:
         workspace_store: WorkspaceStore | None,
         artifact_store: ArtifactStore | None,
         task_store: SQLiteTaskStore | None = None,
-        model_catalog: ModelCatalog | None = None,
+        model_catalog: ModelDirectory | None = None,
     ) -> None:
         self.factory = factory
         self.managed_models = managed_models

@@ -22,7 +22,7 @@ def schedules_router(service: ScheduleService, identity: PrincipalDependency) ->
     def list_schedules(
         principal: Annotated[TenantPrincipal, Depends(identity)],
     ) -> list[ScheduleView]:
-        return service.list(principal)
+        return service.list_schedules(principal)
 
     @router.post("", status_code=201, response_model=ScheduleView)
     def create_schedule(

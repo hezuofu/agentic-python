@@ -197,9 +197,9 @@ class ArtifactStore:
             db.executemany(
                 "INSERT INTO run_artifacts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", records
             )
-        return self.list(principal, run_id)
+        return self.list_artifacts(principal, run_id)
 
-    def list(self, principal: TenantPrincipal, run_id: str) -> list[ArtifactView]:
+    def list_artifacts(self, principal: TenantPrincipal, run_id: str) -> list[ArtifactView]:
         with closing(self._open()) as db:
             return [
                 ArtifactView.model_validate(dict(row))
@@ -212,7 +212,7 @@ class ArtifactStore:
 
     def _row(self, principal: TenantPrincipal, file_id: str) -> sqlite3.Row:
         with closing(self._open()) as db:
-            row = db.execute(
+            row: sqlite3.Row | None = db.execute(
                 "SELECT * FROM run_artifacts WHERE tenant=? AND subject=? AND id=?",
                 (principal.tenant_id, principal.subject, file_id),
             ).fetchone()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Literal, cast
 
 from api.schemas.workspace_files import (
     FileContent,
@@ -16,6 +17,8 @@ _MAX_ENTRIES = 400
 _MAX_BYTES = 200_000
 _MAX_DIFF_BYTES = 200_000
 _GIT_TIMEOUT = 10.0
+_DiffScope = Literal["all", "staged", "unstaged"]
+_ChangeStatus = Literal["modified", "added", "deleted", "renamed", "untracked"]
 
 
 def _read_prefix(path: Path) -> tuple[bytes, bool]:
@@ -148,7 +151,9 @@ class WorkspaceFiles:
         )
 
     def git_diff(self, path: str | None, scope: str) -> GitDiff:
-        scope_value = scope if scope in {"all", "staged", "unstaged"} else "all"
+        scope_value: _DiffScope = "all"
+        if scope in ("staged", "unstaged"):
+            scope_value = cast(_DiffScope, scope)
         if not self._is_repo():
             return GitDiff(is_repo=False, path=path, scope=scope_value, diff="", truncated=False)
         label: str | None = None
@@ -219,7 +224,7 @@ def _parse_status(output: str) -> list[GitChange]:
     return changes
 
 
-def _status_name(code: str) -> str:
+def _status_name(code: str) -> _ChangeStatus:
     letters = f"{code[0]}{code[1]}"
     if "?" in letters:
         return "untracked"

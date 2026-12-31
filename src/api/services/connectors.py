@@ -174,7 +174,7 @@ class _ServerRepository:
     def __init__(self, config_store: ConfigStore) -> None:
         self._config = config_store
 
-    def list(self) -> list[ServerRecord]:
+    def records(self) -> list[ServerRecord]:
         return self._decode(self._config.get("mcp").get(_SERVERS_KEY))
 
     @staticmethod
@@ -251,7 +251,7 @@ class MCPServerService:
         self._states: dict[str, _ProbeState] = {}
 
     def _load(self) -> list[ServerRecord]:
-        return self._repository.list()
+        return self._repository.records()
 
     @staticmethod
     def _headers_of(record: ServerRecord) -> dict[str, str]:
@@ -366,6 +366,7 @@ class MCPServerService:
     ) -> dict[str, Any]:
         headers = dict(server_headers if server_headers is not None else endpoint.headers)
         state = self._states.get(endpoint.id)
+        tools: list[dict[str, Any]]
         if not endpoint.enabled:
             status, error, tools = "disabled", None, []
         elif state is None:

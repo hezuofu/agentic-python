@@ -116,7 +116,7 @@ def extensions_router(
 
         @router.get("/plugins", response_model=list[PluginView])
         def list_plugins(principal: Annotated[TenantPrincipal, Depends(operator)]):
-            return [_plugin_view(record, plugins) for record in plugins.list()]
+            return [_plugin_view(record, plugins) for record in plugins.list_plugins()]
 
         @router.post("/plugins/rescan", response_model=list[PluginView])
         def rescan_plugins(principal: Annotated[TenantPrincipal, Depends(operator)]):

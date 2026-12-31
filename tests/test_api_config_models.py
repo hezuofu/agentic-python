@@ -104,7 +104,7 @@ async def test_config_categories_are_isolated_and_json_safe(stores):
 
 async def test_model_store_seeds_from_env_and_builds_adapter(stores):
     _, models = stores
-    assert [item.name for item in models.list()] == ["primary-model", "alt-model"]
+    assert [item.name for item in models.list_models()] == ["primary-model", "alt-model"]
     assert models.default == "primary-model"
     assert models.allows("alt-model")
     assert not models.allows("unknown")

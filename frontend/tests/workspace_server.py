@@ -141,7 +141,7 @@ def app_for(root: Path):
     }
     models = ModelStore(root / "models.db")
     models.seed_from_env()
-    if not models.list():
+    if not models.list_models():
         for index, name in enumerate(["agnes-3.0-flash", "fast-mini"]):
             models.upsert(
                 {

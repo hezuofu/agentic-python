@@ -165,7 +165,7 @@ class ModelStore:
             raise ModelStoreError("invalid_params", 500) from None
         return params
 
-    def list(self) -> list[ModelView]:
+    def list_models(self) -> list[ModelView]:
         with closing(self._connect()) as db:
             rows = db.execute(
                 "SELECT name, is_default, provider FROM models WHERE enabled=1"
@@ -175,11 +175,11 @@ class ModelStore:
 
     @property
     def default(self) -> str | None:
-        models = self.list()
+        models = self.list_models()
         return models[0].name if models else None
 
     def allows(self, name: str) -> bool:
-        names = {item.name for item in self.list()}
+        names = {item.name for item in self.list_models()}
         return name in names
 
     def details(self) -> list[dict[str, Any]]:

@@ -29,7 +29,7 @@ def router_for(service: RunService, identity: PrincipalDependency) -> APIRouter:
     async def list_tasks(
         principal: Annotated[TenantPrincipal, Depends(identity)],
     ) -> list[TaskView]:
-        return jobs.list(principal)
+        return jobs.list_tasks(principal)
 
     @router.get("/v1/tasks/{run_id}", response_model_exclude_unset=True)
     async def task_status(
